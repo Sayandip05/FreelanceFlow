@@ -2,12 +2,31 @@ from decimal import Decimal
 import logging
 from celery import shared_task
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 import razorpay
 from apps.payments.models import Payment, PlatformEarning
-from apps.payments.services.services import confirm_escrow_payment, record_payment_event, _get_razorpay_client
+from apps.payments.services.services import (
+    confirm_escrow_payment,
+    record_payment_event,
+    _get_razorpay_client,
+    is_mock_payment_allowed,
+)
 logger = logging.getLogger("apps.payments.tasks")
+
+
+def _safe_record_payment_event(payment: Payment, event_id: str, event_type: str) -> bool:
+    """Record processed payment event idempotently, ignoring duplicate IntegrityError races."""
+    try:
+        with transaction.atomic():
+            record_payment_event(payment, event_id, event_type)
+        return True
+    except IntegrityError:
+        logger.info(
+            "Webhook event already recorded (duplicate), skipping: event_id=%s",
+            event_id,
+        )
+        return False
 
 @shared_task(expires=None)  # Payment webhook — NEVER drop from queue
 def process_razorpay_webhook_task(event_id: str, event_type: str, event_data: dict):
@@ -29,13 +48,23 @@ def process_razorpay_webhook_task(event_id: str, event_type: str, event_data: di
         razorpay_payment_id = payment_entity.get('id')
 
         try:
-            payment = confirm_escrow_payment(razorpay_order_id, razorpay_payment_id)
-            record_payment_event(payment, event_id, event_type)
+            with transaction.atomic():
+                if has_payment_event_been_processed(event_id):
+                    logger.info("Webhook event already processed, skipping: event_id=%s", event_id)
+                    return
+                payment = confirm_escrow_payment(razorpay_order_id, razorpay_payment_id)
+                _safe_record_payment_event(payment, event_id, event_type)
             logger.info(
                 "payment.captured processed: payment_id=%s order_id=%s",
                 payment.id, razorpay_order_id,
             )
         except Exception as e:
+            if has_payment_event_been_processed(event_id):
+                logger.info(
+                    "payment.captured already processed by concurrent worker: order_id=%s event_id=%s",
+                    razorpay_order_id, event_id,
+                )
+                return
             logger.error(
                 "payment.captured processing failed: order_id=%s event_id=%s error=%s",
                 razorpay_order_id, event_id, str(e), exc_info=True,
@@ -50,7 +79,7 @@ def process_razorpay_webhook_task(event_id: str, event_type: str, event_data: di
         )
         try:
             payment = Payment.objects.get(razorpay_order_id=razorpay_order_id)
-            record_payment_event(payment, event_id, event_type)
+            _safe_record_payment_event(payment, event_id, event_type)
         except Payment.DoesNotExist:
             logger.warning(
                 "payment.failed: no local payment found for order_id=%s",
@@ -70,7 +99,7 @@ def process_razorpay_webhook_task(event_id: str, event_type: str, event_data: di
                         payment.status = Payment.Status.RELEASED
                         payment.payout_error = ""
                         payment.save()
-                        record_payment_event(payment, event_id, event_type)
+                        _safe_record_payment_event(payment, event_id, event_type)
                         logger.info("Payment marked RELEASED via payout.processed webhook: payout_id=%s", payout_id)
                     else:
                         logger.debug("payout.processed: payment already RELEASED for payout_id=%s", payout_id)
@@ -246,112 +275,170 @@ def process_razorpay_refund_task(self, payment_id: int, refund_amount: float):
         )
 
 
+def _fail_and_refund_withdrawal(withdrawal_id: int) -> None:
+    """
+    Atomically mark a PENDING withdrawal as FAILED and refund the freelancer's wallet.
+    """
+    from apps.payments.models import WithdrawalRequest, Wallet
+
+    with transaction.atomic():
+        withdrawal = WithdrawalRequest.objects.select_for_update().get(id=withdrawal_id)
+        if withdrawal.status != WithdrawalRequest.Status.PENDING:
+            return
+        withdrawal.status = WithdrawalRequest.Status.FAILED
+        withdrawal.save(update_fields=["status", "updated_at"])
+
+        wallet = Wallet.objects.select_for_update().get(user=withdrawal.freelancer)
+        wallet.balance += withdrawal.amount
+        wallet.withdrawn_amount = max(
+            Decimal("0.00"),
+            wallet.withdrawn_amount - withdrawal.amount,
+        )
+        wallet.save(update_fields=["balance", "withdrawn_amount", "updated_at"])
+
+
+class _PermanentWithdrawalError(ValueError):
+    """Non-retryable configuration or validation error for withdrawal payouts."""
+
+
 @shared_task(bind=True, max_retries=3, expires=None)  # Withdrawal — NEVER drop, money involved
 def razorpay_payout_withdrawal_task(self, withdrawal_id: int):
     """
     Process freelancer manual withdrawal using RazorpayX Payouts.
     """
-    from apps.payments.models import WithdrawalRequest, Wallet
-    from django.db import transaction
-    
+    from apps.payments.models import WithdrawalRequest
+    from apps.notifications.models import Notification
+    from apps.notifications.services import create_notification
+
     logger.info("Starting payout withdrawal task: withdrawal_id=%s", withdrawal_id)
+
+    freelancer = None
+    withdrawal_amount = None
+    payout_id = ""
+    used_simulation = False
+
     try:
-        withdrawal = WithdrawalRequest.objects.select_related(
-            "freelancer__freelancer_profile"
-        ).get(id=withdrawal_id)
-        
-        freelancer = withdrawal.freelancer
-        fund_account_id = getattr(
-            getattr(freelancer, "freelancer_profile", None),
-            "razorpay_fund_account_id",
-            "",
-        )
+        with transaction.atomic():
+            try:
+                withdrawal = (
+                    WithdrawalRequest.objects.select_for_update()
+                    .select_related("freelancer__freelancer_profile")
+                    .get(id=withdrawal_id)
+                )
+            except WithdrawalRequest.DoesNotExist:
+                logger.error("Payout withdrawal task: withdrawal_id=%s not found in DB.", withdrawal_id)
+                return
 
-        is_placeholder_keys = (
-            not getattr(settings, "RAZORPAY_KEY_ID", "") or 
-            settings.RAZORPAY_KEY_ID.startswith("rzp_test_placeholder") or
-            settings.RAZORPAY_KEY_ID == "your_razorpay_key_id"
-        )
-        use_simulation = is_placeholder_keys or not fund_account_id or not getattr(settings, "RAZORPAY_ACCOUNT_NUMBER", "")
+            if withdrawal.status != WithdrawalRequest.Status.PENDING:
+                logger.info(
+                    "Withdrawal %s has status %s (not PENDING); skipping.",
+                    withdrawal_id,
+                    withdrawal.status,
+                )
+                return
 
-        if use_simulation:
-            withdrawal.status = WithdrawalRequest.Status.COMPLETED
-            withdrawal.razorpay_payout_id = "payout_mock_simulated"
-            withdrawal.save(update_fields=["status", "razorpay_payout_id", "updated_at"])
-
-            from apps.notifications.services import create_notification
-            from apps.notifications.models import Notification
-            create_notification(
-                recipient=freelancer,
-                title="Withdrawal Completed",
-                body=f"Your simulated withdrawal of ₹{withdrawal.amount} has been successfully processed.",
-                notification_type=Notification.Type.PAYMENT_RELEASED,
+            freelancer = withdrawal.freelancer
+            withdrawal_amount = withdrawal.amount
+            fund_account_id = getattr(
+                getattr(freelancer, "freelancer_profile", None),
+                "razorpay_fund_account_id",
+                "",
             )
-            logger.info("Simulated payout withdrawal succeeded: withdrawal_id=%s", withdrawal.id)
-            return
 
-        if not settings.RAZORPAY_ACCOUNT_NUMBER:
-            raise ValueError("RAZORPAY_ACCOUNT_NUMBER is not configured.")
-        if not fund_account_id:
-            raise ValueError("Freelancer Razorpay fund account is not configured.")
+            razorpay_key_id = getattr(settings, "RAZORPAY_KEY_ID", "") or ""
+            is_placeholder_keys = (
+                not razorpay_key_id
+                or razorpay_key_id.startswith("rzp_test_placeholder")
+                or razorpay_key_id == "your_razorpay_key_id"
+            )
+            account_number = getattr(settings, "RAZORPAY_ACCOUNT_NUMBER", "") or ""
+            use_simulation = is_mock_payment_allowed() and (
+                is_placeholder_keys or not fund_account_id or not account_number
+            )
 
-        # Call Razorpay Payouts
-        payout = _get_razorpay_client().payout.create({
-            'account_number': settings.RAZORPAY_ACCOUNT_NUMBER,
-            'amount': int(Decimal(str(withdrawal.amount)) * 100),
-            'currency': 'INR',
-            'mode': 'IMPS',
-            'purpose': 'payout',
-            'fund_account_id': fund_account_id,
-            'queue_if_low_balance': True,
-            'reference_id': f'withdrawal_{withdrawal.id}',
-            'narration': 'FreelanceFlow withdrawal',
-            'notes': {
-                'withdrawal_id': withdrawal.id,
-                'freelancer_id': freelancer.id,
-            },
-        })
+            if use_simulation:
+                used_simulation = True
+                withdrawal.status = WithdrawalRequest.Status.COMPLETED
+                withdrawal.razorpay_payout_id = "payout_mock_simulated"
+                withdrawal.save(update_fields=["status", "razorpay_payout_id", "updated_at"])
+                logger.info("Simulated payout withdrawal succeeded: withdrawal_id=%s", withdrawal.id)
+            else:
+                if not account_number:
+                    raise _PermanentWithdrawalError("RAZORPAY_ACCOUNT_NUMBER is not configured.")
+                if not fund_account_id:
+                    raise _PermanentWithdrawalError("Freelancer Razorpay fund account is not configured.")
 
-        withdrawal.status = WithdrawalRequest.Status.COMPLETED
-        withdrawal.razorpay_payout_id = payout.get('id', '')
-        withdrawal.save(update_fields=["status", "razorpay_payout_id", "updated_at"])
-
-        # Send notification
-        from apps.notifications.models import Notification
-        from apps.notifications.services import create_notification
-        create_notification(
-            recipient=freelancer,
-            title="Withdrawal Completed",
-            body=f"Your withdrawal of ₹{withdrawal.amount} has been successfully processed.",
-            notification_type=Notification.Type.PAYMENT_RELEASED,
-        )
-
-        logger.info(
-            "Withdrawal payout succeeded: withdrawal_id=%s payout_id=%s freelancer_id=%s amount=%s",
-            withdrawal.id, payout.get('id'), freelancer.id, withdrawal.amount,
-        )
+                payout = _get_razorpay_client().payout.create({
+                    'account_number': account_number,
+                    'amount': int(Decimal(str(withdrawal_amount)) * 100),
+                    'currency': 'INR',
+                    'mode': 'IMPS',
+                    'purpose': 'payout',
+                    'fund_account_id': fund_account_id,
+                    'queue_if_low_balance': True,
+                    'reference_id': f'withdrawal_{withdrawal_id}',
+                    'narration': 'FreelanceFlow withdrawal',
+                    'notes': {
+                        'withdrawal_id': withdrawal_id,
+                        'freelancer_id': freelancer.id,
+                    },
+                })
+                payout_id = payout.get('id', '')
+                withdrawal.status = WithdrawalRequest.Status.COMPLETED
+                withdrawal.razorpay_payout_id = payout_id
+                withdrawal.save(update_fields=["status", "razorpay_payout_id", "updated_at"])
 
     except Exception as exc:
         logger.error(
-            "Payout withdrawal task failed for withdrawal_id=%s: %s",
-            withdrawal_id, str(exc),
+            "Payout withdrawal task failed for withdrawal_id=%s (attempt %s/%s): %s",
+            withdrawal_id,
+            self.request.retries + 1,
+            self.max_retries + 1,
+            str(exc),
         )
-        # Update withdrawal request status to FAILED and refund wallet
-        try:
-            with transaction.atomic():
-                w = WithdrawalRequest.objects.select_for_update().get(id=withdrawal_id)
-                if w.status == WithdrawalRequest.Status.PENDING:
-                    w.status = WithdrawalRequest.Status.FAILED
-                    w.save(update_fields=["status", "updated_at"])
-                    # Refund the wallet
-                    wallet = Wallet.objects.select_for_update().get(user=w.freelancer)
-                    wallet.balance += w.amount
-                    wallet.withdrawn_amount -= w.amount
-                    wallet.save()
-        except Exception as e:
-            logger.error("Failed to refund wallet for failed withdrawal: %s", str(e))
-        
+        is_permanent = isinstance(
+            exc,
+            (_PermanentWithdrawalError, ValueError, TypeError, razorpay.errors.BadRequestError),
+        )
+        retries_exhausted = self.request.retries >= self.max_retries
+
+        if is_permanent or retries_exhausted:
+            try:
+                _fail_and_refund_withdrawal(withdrawal_id)
+            except Exception as refund_exc:
+                logger.error(
+                    "Failed to refund wallet for failed withdrawal_id=%s: %s",
+                    withdrawal_id,
+                    str(refund_exc),
+                )
+            return
+
         raise self.retry(exc=exc, countdown=60)
+
+    try:
+        body = (
+            f"Your simulated withdrawal of ₹{withdrawal_amount} has been successfully processed."
+            if used_simulation
+            else f"Your withdrawal of ₹{withdrawal_amount} has been successfully processed."
+        )
+        create_notification(
+            recipient=freelancer,
+            title="Withdrawal Completed",
+            body=body,
+            notification_type=Notification.Type.PAYMENT_RELEASED,
+        )
+    except Exception as notify_exc:
+        logger.warning(
+            "Failed to send withdrawal notification for withdrawal_id=%s: %s",
+            withdrawal_id,
+            str(notify_exc),
+        )
+
+    if not used_simulation:
+        logger.info(
+            "Withdrawal payout succeeded: withdrawal_id=%s payout_id=%s freelancer_id=%s amount=%s",
+            withdrawal_id, payout_id, freelancer.id, withdrawal_amount,
+        )
 
 @shared_task(
     bind=True,
