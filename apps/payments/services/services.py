@@ -36,6 +36,118 @@ def _get_razorpay_client():
     )
 
 
+def is_mock_payment_allowed() -> bool:
+    """
+    Return True only when DEBUG or ALLOW_MOCK_PAYMENTS is True and Razorpay key
+    is empty or a placeholder. Never allow mock payments in production or when
+    real Razorpay keys are configured.
+    """
+    if not (
+        bool(getattr(settings, "DEBUG", False))
+        or bool(getattr(settings, "ALLOW_MOCK_PAYMENTS", False))
+    ):
+        return False
+    key_id = getattr(settings, "RAZORPAY_KEY_ID", "") or ""
+    return (
+        not key_id
+        or key_id.startswith("rzp_test_placeholder")
+        or key_id == "your_razorpay_key_id"
+    )
+
+
+is_mock_payments_allowed = is_mock_payment_allowed
+
+
+def _create_razorpay_order_or_fail(order_data: dict) -> dict | None:
+    """
+    Create a Razorpay order, or return None to allow mock fallback only when
+    is_mock_payment_allowed() is True. Raises ValidationError otherwise.
+    """
+    if is_mock_payment_allowed():
+        logger.info(
+            "Mock payments enabled; skipping live Razorpay order creation for receipt=%s",
+            order_data.get("receipt"),
+        )
+        return None
+
+    try:
+        razorpay_order = _get_razorpay_client().order.create(data=order_data)
+    except Exception as e:
+        logger.error(
+            "Razorpay order creation failed: receipt=%s error=%s",
+            order_data.get("receipt"),
+            str(e),
+            exc_info=True,
+        )
+        raise ValidationError("Failed to initialize payment gateway order. Please try again.")
+
+    if not razorpay_order:
+        logger.error(
+            "Razorpay order creation returned empty response: receipt=%s",
+            order_data.get("receipt"),
+        )
+        raise ValidationError("Failed to initialize payment gateway order. Please try again.")
+    return razorpay_order
+
+
+def _create_escrow_payment(
+    contract: Contract,
+    amount: Decimal,
+    order_data: dict,
+    milestone=None,
+) -> Payment:
+    """
+    Create a pending Razorpay escrow Payment, or fall back to an immediately
+    confirmed mock Payment only when is_mock_payment_allowed() is True.
+    """
+    razorpay_order = _create_razorpay_order_or_fail(order_data)
+
+    if razorpay_order:
+        with transaction.atomic():
+            payment = Payment.objects.create(
+                contract=contract,
+                milestone=milestone,
+                total_amount=amount,
+                status=Payment.Status.PENDING,
+                razorpay_order_id=razorpay_order['id'],
+            )
+        logger.info(
+            "Escrow payment record created: payment_id=%s order_id=%s milestone_id=%s",
+            payment.id,
+            payment.razorpay_order_id,
+            milestone.id if milestone else None,
+        )
+        return payment
+
+    if not is_mock_payment_allowed():
+        logger.error(
+            "Razorpay order creation returned empty response: receipt=%s",
+            order_data.get("receipt"),
+        )
+        raise ValidationError("Failed to initialize payment gateway order. Please try again.")
+
+    import uuid
+    mock_order_id = f"order_mock_{uuid.uuid4().hex[:12]}"
+    mock_payment_id = f"pay_mock_{uuid.uuid4().hex[:12]}"
+
+    with transaction.atomic():
+        payment = Payment.objects.create(
+            contract=contract,
+            milestone=milestone,
+            total_amount=amount,
+            status=Payment.Status.PENDING,
+            razorpay_order_id=mock_order_id,
+        )
+    payment = confirm_escrow_payment(mock_order_id, mock_payment_id)
+    logger.info(
+        "Mock escrow payment created and confirmed immediately: contract_id=%s milestone_id=%s payment_id=%s",
+        contract.id,
+        milestone.id if milestone else None,
+        payment.id,
+    )
+    return payment
+
+
 def create_milestone_escrow(contract: Contract, client, milestone) -> Payment:
     """
     Create escrow payment for a specific milestone.
@@ -58,60 +170,23 @@ def create_milestone_escrow(contract: Contract, client, milestone) -> Payment:
         contract.id, milestone.id, milestone.amount,
     )
 
-    razorpay_order = None
-    try:
-        order_data = {
-            'amount': int(milestone.amount * 100),  # paise
-            'currency': 'INR',
-            'receipt': f'milestone_{milestone.id}',
-            'notes': {
-                'contract_id': contract.id,
-                'milestone_id': milestone.id,
-                'project_title': contract.bid.project.title,
-                'milestone_title': milestone.title
-            },
-        }
-        razorpay_order = _get_razorpay_client().order.create(data=order_data)
-    except Exception as e:
-        logger.warning(
-            "Razorpay order creation failed for milestone: milestone_id=%s error=%s. Falling back to mock simulation.",
-            milestone.id, str(e),
-        )
-
-    if razorpay_order:
-        with transaction.atomic():
-            payment = Payment.objects.create(
-                contract=contract,
-                milestone=milestone,
-                total_amount=milestone.amount,
-                status=Payment.Status.PENDING,
-                razorpay_order_id=razorpay_order['id'],
-            )
-        logger.info(
-            "Milestone escrow payment record created: payment_id=%s order_id=%s",
-            payment.id, payment.razorpay_order_id,
-        )
-        return payment
-    else:
-        # Generate mock order details and confirm immediately
-        import uuid
-        mock_order_id = f"order_mock_{uuid.uuid4().hex[:12]}"
-        mock_payment_id = f"pay_mock_{uuid.uuid4().hex[:12]}"
-        
-        with transaction.atomic():
-            payment = Payment.objects.create(
-                contract=contract,
-                milestone=milestone,
-                total_amount=milestone.amount,
-                status=Payment.Status.PENDING,
-                razorpay_order_id=mock_order_id,
-            )
-        confirm_escrow_payment(mock_order_id, mock_payment_id)
-        logger.info(
-            "Mock milestone escrow payment created and confirmed immediately: milestone_id=%s payment_id=%s",
-            milestone.id, payment.id
-        )
-        return payment
+    order_data = {
+        'amount': int(milestone.amount * 100),  # paise
+        'currency': 'INR',
+        'receipt': f'milestone_{milestone.id}',
+        'notes': {
+            'contract_id': contract.id,
+            'milestone_id': milestone.id,
+            'project_title': contract.bid.project.title,
+            'milestone_title': milestone.title
+        },
+    }
+    return _create_escrow_payment(
+        contract=contract,
+        amount=milestone.amount,
+        order_data=order_data,
+        milestone=milestone,
+    )
 
 
 def create_escrow(contract: Contract, client) -> Payment:
@@ -130,59 +205,27 @@ def create_escrow(contract: Contract, client) -> Payment:
         contract.id, client.id, contract.agreed_amount,
     )
 
-    razorpay_order = None
-    try:
-        order_data = {
-            'amount': int(contract.agreed_amount * 100),  # paise
-            'currency': 'INR',
-            'receipt': f'contract_{contract.id}',
-            'notes': {
-                'contract_id': contract.id,
-                'project_title': contract.bid.project.title,
-            },
-        }
-        razorpay_order = _get_razorpay_client().order.create(data=order_data)
-    except Exception as e:
-        logger.warning(
-            "Razorpay order creation failed: contract_id=%s error=%s. Falling back to mock simulation.",
-            contract.id, str(e),
-        )
-
-    if razorpay_order:
-        with transaction.atomic():
-            payment = Payment.objects.create(
-                contract=contract,
-                total_amount=contract.agreed_amount,
-                status=Payment.Status.PENDING,
-                razorpay_order_id=razorpay_order['id'],
-            )
-        logger.info(
-            "Escrow payment record created: payment_id=%s order_id=%s",
-            payment.id, payment.razorpay_order_id,
-        )
-        return payment
-    else:
-        # Generate mock order details and confirm immediately
-        import uuid
-        mock_order_id = f"order_mock_{uuid.uuid4().hex[:12]}"
-        mock_payment_id = f"pay_mock_{uuid.uuid4().hex[:12]}"
-        
-        with transaction.atomic():
-            payment = Payment.objects.create(
-                contract=contract,
-                total_amount=contract.agreed_amount,
-                status=Payment.Status.PENDING,
-                razorpay_order_id=mock_order_id,
-            )
-        confirm_escrow_payment(mock_order_id, mock_payment_id)
-        logger.info(
-            "Mock escrow payment created and confirmed immediately: contract_id=%s payment_id=%s",
-            contract.id, payment.id
-        )
-        return payment
+    order_data = {
+        'amount': int(contract.agreed_amount * 100),  # paise
+        'currency': 'INR',
+        'receipt': f'contract_{contract.id}',
+        'notes': {
+            'contract_id': contract.id,
+            'project_title': contract.bid.project.title,
+        },
+    }
+    return _create_escrow_payment(
+        contract=contract,
+        amount=contract.agreed_amount,
+        order_data=order_data,
+    )
 
 
-def confirm_escrow_payment(razorpay_order_id: str, razorpay_payment_id: str) -> Payment:
+def confirm_escrow_payment(
+    razorpay_order_id: str,
+    razorpay_payment_id: str,
+    client=None,
+) -> Payment:
     """
     Confirm that escrow payment has been received (called by webhook or after payment verification).
     """
@@ -198,6 +241,9 @@ def confirm_escrow_payment(razorpay_order_id: str, razorpay_payment_id: str) -> 
                 razorpay_order_id,
             )
             raise NotFoundError("Payment not found.")
+
+        if client is not None and payment.contract.client != client:
+            raise PermissionDeniedError("Only the contract client can verify this payment.")
 
         if payment.status != Payment.Status.PENDING:
             logger.warning(
@@ -307,12 +353,15 @@ def release_payment(contract: Contract, client, payment_id: int = None) -> Payme
             from apps.projects.services import mark_project_completed
             if contract.bid.project.status == Project.Status.IN_PROGRESS:
                 mark_project_completed(contract.bid.project)
-            # Free Qdrant vector DB collection storage
-            try:
-                from apps.worklogs.services.qdrant_service import delete_contract_collection
-                delete_contract_collection(contract.id)
-            except Exception as qe:
-                logger.warning("Failed to delete Qdrant collection on contract close: %s", qe)
+            # Free Qdrant vector DB collection storage after transaction commit
+            def _cleanup_qdrant(cid=contract.id):
+                try:
+                    from apps.worklogs.tasks import delete_qdrant_collection_task
+                    delete_qdrant_collection_task.delay(cid)
+                except Exception as qe:
+                    logger.warning("Failed to enqueue Qdrant cleanup on contract close: %s", qe)
+
+            transaction.on_commit(_cleanup_qdrant)
 
             # Auto-delete closed contract messaging conversation
             try:
@@ -328,12 +377,15 @@ def release_payment(contract: Contract, client, payment_id: int = None) -> Payme
             from apps.projects.services import mark_project_completed
             if contract.bid.project.status == Project.Status.IN_PROGRESS:
                 mark_project_completed(contract.bid.project)
-            # Free Qdrant vector DB collection storage
-            try:
-                from apps.worklogs.services.qdrant_service import delete_contract_collection
-                delete_contract_collection(contract.id)
-            except Exception as qe:
-                logger.warning("Failed to delete Qdrant collection on contract close: %s", qe)
+            # Free Qdrant vector DB collection storage after transaction commit
+            def _cleanup_qdrant(cid=contract.id):
+                try:
+                    from apps.worklogs.tasks import delete_qdrant_collection_task
+                    delete_qdrant_collection_task.delay(cid)
+                except Exception as qe:
+                    logger.warning("Failed to enqueue Qdrant cleanup on contract close: %s", qe)
+
+            transaction.on_commit(_cleanup_qdrant)
 
             # Auto-delete closed contract messaging conversation
             try:
@@ -380,8 +432,14 @@ def verify_razorpay_signature(order_id: str, payment_id: str, signature: str) ->
     Returns:
         True if signature is valid
     """
+    secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
+    if not secret or not order_id or not payment_id or not signature:
+        return False
+    if not isinstance(order_id, str) or not isinstance(payment_id, str) or not isinstance(signature, str):
+        return False
+
     generated_signature = hmac.new(
-        settings.RAZORPAY_KEY_SECRET.encode(),
+        secret.encode(),
         f"{order_id}|{payment_id}".encode(),
         hashlib.sha256
     ).hexdigest()
@@ -675,12 +733,10 @@ def withdraw_funds(user, amount) -> "WithdrawalRequest":
         "razorpay_fund_account_id",
         "",
     )
-    is_placeholder_keys = (
-        not getattr(settings, "RAZORPAY_KEY_ID", "") or 
-        settings.RAZORPAY_KEY_ID.startswith("rzp_test_placeholder") or
-        settings.RAZORPAY_KEY_ID == "your_razorpay_key_id"
+    use_simulation = is_mock_payments_allowed() or (
+        bool(settings.DEBUG)
+        and (not fund_account_id or not getattr(settings, "RAZORPAY_ACCOUNT_NUMBER", ""))
     )
-    use_simulation = is_placeholder_keys or not fund_account_id or not getattr(settings, "RAZORPAY_ACCOUNT_NUMBER", "")
 
     if not use_simulation and not fund_account_id:
         raise ValidationError("Please link your bank account/UPI ID in your onboarding or profile settings before withdrawing.")
