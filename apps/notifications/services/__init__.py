@@ -11,7 +11,6 @@ from .services import (
     notify_payment_released,
     notify_proof_ready,
     notify_message_received,
-    notify_report_upcoming,
     notify_client_report_available,
 )
 from .email_service import (
