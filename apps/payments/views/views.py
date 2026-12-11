@@ -29,7 +29,7 @@ from apps.payments.selectors import (
 )
 from apps.payments.permissions import IsPaymentParticipant, IsPaymentClient
 from apps.bidding.models import Contract
-from core.exceptions import ValidationError
+from core.exceptions import ValidationError, PermissionDeniedError, NotFoundError
 logger = logging.getLogger("apps.payments.views")
 
 
@@ -90,7 +90,7 @@ class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
                     "payment": PaymentSerializer(payment).data,
                     "razorpay_order_id": payment.razorpay_order_id,
                     "amount": int(payment.total_amount * 100),  # Amount in paise
-                    "currency": "USD",
+                    "currency": "INR",
                 },
                 status=status.HTTP_201_CREATED,
             )
@@ -176,17 +176,21 @@ def verify_payment(request):
             {"error": "Missing payment verification data", "code": "invalid_data"},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    
+
     try:
-        # Verify signature
+        # Verify signature first to prevent order-ID enumeration
         if not verify_razorpay_signature(razorpay_order_id, razorpay_payment_id, razorpay_signature):
             return Response(
                 {"error": "Invalid payment signature", "code": "invalid_signature"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         
-        # Confirm escrow payment
-        payment = confirm_escrow_payment(razorpay_order_id, razorpay_payment_id)
+        # Confirm escrow payment (enforces contract client ownership)
+        payment = confirm_escrow_payment(
+            razorpay_order_id,
+            razorpay_payment_id,
+            client=request.user,
+        )
         
         return Response(
             {
@@ -195,14 +199,25 @@ def verify_payment(request):
             },
             status=status.HTTP_200_OK,
         )
+    except PermissionDeniedError as e:
+        return Response(
+            {"error": e.message, "code": e.code},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    except NotFoundError as e:
+        return Response(
+            {"error": e.message, "code": e.code},
+            status=status.HTTP_404_NOT_FOUND,
+        )
     except ValidationError as e:
         return Response(
             {"error": e.message, "code": e.code},
             status=status.HTTP_400_BAD_REQUEST,
         )
     except Exception as e:
+        logger.exception("Unexpected error verifying payment: %s", e)
         return Response(
-            {"error": str(e)},
+            {"error": "Payment verification failed.", "code": "verification_error"},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -219,7 +234,6 @@ def razorpay_webhook(request):
     - Any other error    → 200 (logged internally) to avoid infinite retries.
     """
     import json
-    from core.exceptions import PermissionDeniedError
     raw_body = request.body
     try:
         payload = json.loads(raw_body)
@@ -240,10 +254,9 @@ def razorpay_webhook(request):
         # Invalid signature — log the attempt and acknowledge so Razorpay
         # doesn't retry (retries on non-200 would flood our endpoint).
         logger.warning(
-            "Razorpay webhook rejected: invalid signature. "
-            "event_id=%s sig=%s",
+            "Razorpay webhook rejected: invalid signature. event_id=%s has_signature=%s",
             event_id,
-            sig_header,
+            bool(sig_header),
         )
         return Response(
             {"status": "ignored", "reason": "invalid_signature"},

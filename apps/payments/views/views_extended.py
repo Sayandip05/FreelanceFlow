@@ -17,6 +17,28 @@ from apps.payments.services.services_milestone import (
 )
 
 
+def _get_contract_for_participant(contract_id, user):
+    """Fetch a contract and verify the user is either its client or freelancer."""
+    from apps.bidding.models import Contract
+    try:
+        contract = Contract.objects.select_related(
+            'bid__project', 'bid__freelancer'
+        ).get(id=contract_id)
+    except (Contract.DoesNotExist, ValueError, TypeError):
+        return None, Response(
+            {'error': 'Contract not found'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    if user not in (contract.bid.project.client, contract.bid.freelancer):
+        return None, Response(
+            {'error': 'You do not have permission to access this contract.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    return contract, None
+
+
 class PaymentMilestoneViewSet(viewsets.ViewSet):
     """
     ViewSet for Payment Milestones
@@ -55,6 +77,10 @@ class PaymentMilestoneViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['get', 'post'], url_path='milestones')
     def manage_milestones(self, request, pk=None):
         """Get or create milestones for a contract"""
+        _, error_response = _get_contract_for_participant(pk, request.user)
+        if error_response is not None:
+            return error_response
+
         if request.method == 'GET':
             milestones = get_contract_milestones(pk)
             serializer = PaymentMilestoneSerializer(milestones, many=True)
@@ -176,6 +202,9 @@ class PaymentMilestoneViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['get'], url_path='milestone-progress')
     def progress(self, request, pk=None):
         """Get milestone progress for a contract"""
+        _, error_response = _get_contract_for_participant(pk, request.user)
+        if error_response is not None:
+            return error_response
         progress = get_milestone_progress(pk)
         serializer = MilestoneProgressSerializer(data=progress)
         serializer.is_valid()
@@ -184,9 +213,18 @@ class PaymentMilestoneViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'])
     def upcoming(self, request):
         """Get upcoming milestones for current user"""
-        days = int(request.query_params.get('days', 30))
-        limit = int(request.query_params.get('limit', 10))
-        
+        try:
+            days = int(request.query_params.get('days', 30))
+            limit = int(request.query_params.get('limit', 10))
+        except (ValueError, TypeError):
+            return Response(
+                {'error': 'Invalid query parameters: days and limit must be integers.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        days = max(1, min(days, 365))
+        limit = max(1, min(limit, 100))
+
         milestones = get_upcoming_milestones(request.user, days=days, limit=limit)
         serializer = PaymentMilestoneSerializer(milestones, many=True)
         return Response(serializer.data)
