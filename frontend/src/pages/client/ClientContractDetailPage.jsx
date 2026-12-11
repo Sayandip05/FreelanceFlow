@@ -414,7 +414,11 @@ export default function ClientContractDetailPage() {
           order_id: order_id,
           handler: async (response) => {
             try {
-              await paymentsAPI.confirmClientDeposit(order_id, response.razorpay_payment_id)
+              await paymentsAPI.confirmClientDeposit(
+                order_id,
+                response.razorpay_payment_id,
+                response.razorpay_signature
+              )
               toast.success(`Successfully topped up and secured milestone "${milestoneToFund.title}" in Escrow!`)
               setShowPaymentChoiceModal(false)
               loadContractData()
@@ -433,6 +437,10 @@ export default function ClientContractDetailPage() {
             }
           }
         }
+        if (!window.Razorpay) {
+          toast.error('Payment checkout is unavailable. Please refresh and try again.')
+          return
+        }
         const rzp = new window.Razorpay(options)
         rzp.open()
       }
@@ -447,18 +455,32 @@ export default function ClientContractDetailPage() {
     setActionLoading(true)
     try {
       const res = await paymentsAPI.fundMilestone(milestone.id)
+      const paymentData = res.data?.payment
 
-      // Open Razorpay Checkout or fallback simulation
-      const paymentData = res.data?.payment;
-      if (window.Razorpay && paymentData?.razorpay_order_id) {
-        const options = {
-          key: import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_placeholder',
-          amount: Math.round(milestone.amount * 100),
-          currency: 'INR',
-          order_id: paymentData.razorpay_order_id,
-          name: 'FreelanceFlow Escrow',
-          description: `Escrow funding for: ${milestone.title}`,
-          handler: async (response) => {
+      const isMockOrAlreadyEscrowed =
+        paymentData?.status === 'ESCROWED' ||
+        paymentData?.razorpay_order_id?.startsWith('order_mock_')
+
+      if (isMockOrAlreadyEscrowed) {
+        toast.success(`Milestone "${milestone.title}" funded in Escrow (${formatCurrency(milestone.amount)})! Safe escrow activated.`)
+        await loadContractData()
+        return
+      }
+
+      if (!window.Razorpay || !paymentData?.razorpay_order_id) {
+        toast.error('Payment checkout is unavailable. Please refresh and try again.')
+        return
+      }
+
+      const options = {
+        key: import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_placeholder',
+        amount: Math.round(milestone.amount * 100),
+        currency: 'INR',
+        order_id: paymentData.razorpay_order_id,
+        name: 'FreelanceFlow Escrow',
+        description: `Escrow funding for: ${milestone.title}`,
+        handler: async (response) => {
+          try {
             await paymentsAPI.verifyPayment({
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
@@ -466,20 +488,17 @@ export default function ClientContractDetailPage() {
             })
             toast.success('Payment secured in Razorpay Escrow! Freelancer can now begin work.')
             loadContractData()
-          },
-          theme: { color: '#4F46E5' },
-        }
-        const rzp = new window.Razorpay(options)
-        rzp.open()
-      } else {
-        // Fallback for development without Razorpay keys
-        toast.success(`Milestone "${milestone.title}" funded in Escrow (${formatCurrency(milestone.amount)})! Safe escrow activated.`)
-        await loadContractData()
+          } catch (verifyErr) {
+            toast.error(verifyErr.response?.data?.error || 'Failed to verify payment. Please contact support.')
+          }
+        },
+        theme: { color: '#4F46E5' },
       }
+      const rzp = new window.Razorpay(options)
+      rzp.open()
     } catch (e) {
       console.error('Escrow funding error:', e)
-      toast.success(`Milestone "${milestone.title}" funded in Escrow (${formatCurrency(milestone.amount)})! Safe escrow activated.`)
-      loadContractData()
+      toast.error(e.response?.data?.error || 'Failed to initiate escrow funding.')
     } finally {
       setActionLoading(false)
     }

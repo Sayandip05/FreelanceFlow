@@ -67,7 +67,11 @@ export default function ClientWalletPage() {
           order_id: order_id,
           handler: async (response) => {
             try {
-              await paymentsAPI.confirmClientDeposit(order_id, response.razorpay_payment_id)
+              await paymentsAPI.confirmClientDeposit(
+                order_id,
+                response.razorpay_payment_id,
+                response.razorpay_signature
+              )
               setSuccess('Funds loaded successfully!')
               setLoadAmount('')
               setShowLoadModal(false)
@@ -88,6 +92,10 @@ export default function ClientWalletPage() {
               setProcessing(false)
             }
           }
+        }
+        if (!window.Razorpay) {
+          setError('Payment checkout is unavailable. Please refresh and try again.')
+          return
         }
         const rzp = new window.Razorpay(options)
         rzp.open()

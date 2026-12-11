@@ -65,8 +65,12 @@ export const paymentsAPI = {
   getClientWallet: () => api.get('/payments/client-wallet/'),
   depositClientWallet: (amount, autoFundMilestoneId = null) => 
     api.post('/payments/client-wallet/deposit/', { amount, auto_fund_milestone_id: autoFundMilestoneId }),
-  confirmClientDeposit: (orderId, paymentId) => 
-    api.post('/payments/client-wallet/deposit/confirm/', { razorpay_order_id: orderId, razorpay_payment_id: paymentId }),
+  confirmClientDeposit: (orderId, paymentId, signature = null) =>
+    api.post('/payments/client-wallet/deposit/confirm/', {
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      ...(signature ? { razorpay_signature: signature } : {}),
+    }),
   fundMilestoneFromWallet: (milestoneId) =>
     api.post(`/payments/milestones/${milestoneId}/fund-from-wallet/`),
   
