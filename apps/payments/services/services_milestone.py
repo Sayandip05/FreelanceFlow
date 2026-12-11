@@ -292,8 +292,9 @@ def reject_milestone(milestone_id, client, feedback=""):
     milestone.submitted_at = None
     milestone.save()
 
-    # Reset any submitted Deliverable record on contract
+    # Reset any submitted Deliverable and approved AIReportDraft scoped to this milestone
     try:
+        from django.db.models import Q
         from apps.worklogs.models import Deliverable, AIReportDraft
         Deliverable.objects.filter(
             contract=milestone.contract,
@@ -303,6 +304,8 @@ def reject_milestone(milestone_id, client, feedback=""):
         AIReportDraft.objects.filter(
             contract=milestone.contract,
             status=AIReportDraft.Status.APPROVED
+        ).filter(
+            Q(milestone=milestone) | Q(milestone__isnull=True)
         ).update(status=AIReportDraft.Status.REJECTED)
     except Exception:
         pass
