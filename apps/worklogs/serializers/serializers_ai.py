@@ -1,15 +1,18 @@
 """
-Serializers for AI Worklog & Weekly Report System.
+Serializers for AI Worklog & Milestone Report System.
 """
 from rest_framework import serializers
-from apps.worklogs.models import AIConversation, AIReportDraft, QdrantCollection, Deliverable
+from apps.worklogs.models import AIReportDraft, Deliverable
 
 
 class AIDraftSerializer(serializers.ModelSerializer):
+    milestone_id = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = AIReportDraft
         fields = [
             "id",
+            "milestone_id",
             "title",
             "section_summary",
             "section_deliverables",
@@ -17,35 +20,18 @@ class AIDraftSerializer(serializers.ModelSerializer):
             "hours_worked",
             "status",
             "pdf_url",
+            "last_error",
             "approved_at",
-            "created_at",
-        ]
-
-
-class AIConversationSerializer(serializers.ModelSerializer):
-    drafts = AIDraftSerializer(many=True, read_only=True)
-
-    class Meta:
-        model = AIConversation
-        fields = [
-            "id",
-            "contract",
-            "freelancer",
-            "week_start",
-            "week_end",
-            "messages",
-            "is_active",
-            "drafts",
             "created_at",
             "updated_at",
         ]
 
 
-class AIChatRequestSerializer(serializers.Serializer):
+class AIGenerateRequestSerializer(serializers.Serializer):
     contract = serializers.IntegerField(required=True)
-    message = serializers.CharField(required=True, allow_blank=False)
-    conversation_id = serializers.IntegerField(required=False, allow_null=True)
     milestone_id = serializers.IntegerField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+    force_regenerate = serializers.BooleanField(required=False, default=False)
 
 
 class AIApproveRequestSerializer(serializers.Serializer):
@@ -77,5 +63,5 @@ class AIContextBundleSerializer(serializers.Serializer):
     stats = serializers.DictField()
     previous_reports = serializers.ListField()
     active_draft = AIDraftSerializer(allow_null=True)
+    milestone_drafts = AIDraftSerializer(many=True, required=False, default=list)
     qdrant_status = serializers.DictField()
-    conversation = AIConversationSerializer(allow_null=True)

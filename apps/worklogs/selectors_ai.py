@@ -3,36 +3,30 @@ Selectors for AI Worklog System.
 Strict ORM rule: select_related/prefetch_related on every queryset touching related models.
 """
 from typing import Dict, Any, Optional
-from django.db.models import Sum, Count, Q
+from django.db.models import Sum
 from apps.bidding.models import Contract
+from apps.payments.models.models_milestone import PaymentMilestone
 from apps.worklogs.models import (
     WorkLog,
     Deliverable,
     WeeklyReport,
-    AIConversation,
     AIReportDraft,
-    QdrantCollection,
 )
 
 
 def get_ai_context_bundle(contract_id: int, user_id: int) -> Optional[Dict[str, Any]]:
     """
-    Assembles complete context bundle for the split-screen AI workspace.
-    Runs optimized query batch with select_related and prefetch_related.
+    Assembles complete context bundle for the split-screen AI milestone workspace.
     """
     try:
-        contract = Contract.objects.select_related(
-            "bid__project__client",
-            "bid__freelancer"
-        ).prefetch_related(
-            "deliverables",
-            "milestones",
-            "qdrant_collection"
-        ).get(id=contract_id)
+        contract = (
+            Contract.objects.select_related("bid__project__client", "bid__freelancer")
+            .prefetch_related("deliverables", "milestones", "qdrant_collection")
+            .get(id=contract_id)
+        )
     except Contract.DoesNotExist:
         return None
 
-    # Check permission: User must be freelancer or client of this contract
     is_freelancer = contract.bid.freelancer_id == user_id
     is_client = contract.bid.project.client_id == user_id
     if not (is_freelancer or is_client):
@@ -42,26 +36,24 @@ def get_ai_context_bundle(contract_id: int, user_id: int) -> Optional[Dict[str, 
     client = project.client
     freelancer = contract.bid.freelancer
 
-    # 1. Deliverables list
     deliverables = list(contract.deliverables.all().order_by("-created_at"))
-    
-    # 1.5 Milestones list
-    milestones_qs = list(contract.milestones.all().order_by("order"))
+    milestones_qs = list(contract.milestones.all().order_by("order", "created_at"))
     milestones = [
         {
             "id": m.id,
+            "order": m.order,
             "title": m.title,
+            "description": m.description,
             "status": m.status,
-            "amount": str(m.amount)
+            "amount": str(m.amount),
+            "due_date": m.due_date.isoformat() if m.due_date else None,
+            "client_feedback": m.client_feedback or "",
+            "deliverable_description": m.deliverable_description or "",
         }
         for m in milestones_qs
     ]
 
-    # 2. Stats calculation
-    total_hours = WorkLog.objects.filter(
-        contract=contract
-    ).aggregate(total=Sum("hours_worked"))["total"] or 0
-
+    total_hours = WorkLog.objects.filter(contract=contract).aggregate(total=Sum("hours_worked"))["total"] or 0
     approved_deliv_count = sum(1 for d in deliverables if d.status == Deliverable.Status.APPROVED)
     total_deliv_count = len(deliverables)
 
@@ -72,50 +64,45 @@ def get_ai_context_bundle(contract_id: int, user_id: int) -> Optional[Dict[str, 
         "completion_rate": int((approved_deliv_count / total_deliv_count * 100)) if total_deliv_count > 0 else 0,
     }
 
-    # 3. Previous approved reports (both AIReportDraft & WeeklyReport)
-    # ── ISOLATION: Find the current active milestone so we can exclude
-    # its own report from "previous_reports" and scope conversations correctly.
-    from apps.payments.models.models_milestone import PaymentMilestone
-    active_milestone_obj = PaymentMilestone.objects.filter(
-        contract=contract,
-        status__in=[PaymentMilestone.Status.IN_PROGRESS, PaymentMilestone.Status.SUBMITTED]
-    ).order_by('order', 'created_at').first()
-    # Fallback: first PENDING milestone if none is in-progress
-    if not active_milestone_obj:
-        active_milestone_obj = PaymentMilestone.objects.filter(
+    active_milestone_obj = (
+        PaymentMilestone.objects.filter(
             contract=contract,
-            status=PaymentMilestone.Status.PENDING
-        ).order_by('order', 'created_at').first()
+            status__in=[PaymentMilestone.Status.IN_PROGRESS, PaymentMilestone.Status.SUBMITTED],
+        )
+        .order_by("order", "created_at")
+        .first()
+    )
+    if not active_milestone_obj:
+        active_milestone_obj = (
+            PaymentMilestone.objects.filter(contract=contract, status=PaymentMilestone.Status.PENDING)
+            .order_by("order", "created_at")
+            .first()
+        )
 
-    # Use the milestone's updated_at (when it was funded/started) as the cutoff
-    # so we exclude any drafts created during its own working period.
-    milestone_started_at = active_milestone_obj.updated_at if active_milestone_obj else None
-
-    past_drafts = list(AIReportDraft.objects.filter(
-        contract=contract,
-        status=AIReportDraft.Status.APPROVED
-    ).order_by("-created_at")[:10])
-
-    past_weekly = list(WeeklyReport.objects.filter(
-        contract=contract
-    ).order_by("-week_start")[:10])
+    past_drafts = list(
+        AIReportDraft.objects.filter(contract=contract, status=AIReportDraft.Status.APPROVED)
+        .select_related("milestone")
+        .order_by("-approved_at", "-created_at")[:15]
+    )
+    past_weekly = list(WeeklyReport.objects.filter(contract=contract).order_by("-week_start")[:10])
 
     previous_reports = []
     seen_urls = set()
 
     for d in past_drafts:
+        if active_milestone_obj and d.milestone_id == active_milestone_obj.id:
+            continue
         if d.pdf_url and d.pdf_url not in seen_urls:
-            # Skip reports that were created during the current active milestone window
-            if milestone_started_at and d.created_at >= milestone_started_at:
-                continue
             seen_urls.add(d.pdf_url)
             previous_reports.append({
                 "id": d.id,
+                "milestone_id": d.milestone_id,
+                "milestone_title": d.milestone.title if d.milestone else "",
                 "title": d.title,
                 "created_at": d.created_at.isoformat(),
                 "pdf_url": d.pdf_url,
                 "hours_worked": float(d.hours_worked),
-                "type": "AI Progress Report"
+                "type": "Milestone Progress Report",
             })
 
     for w in past_weekly:
@@ -123,43 +110,44 @@ def get_ai_context_bundle(contract_id: int, user_id: int) -> Optional[Dict[str, 
             seen_urls.add(w.pdf_url)
             previous_reports.append({
                 "id": w.id,
-                "title": f"Weekly Report ({w.week_start} to {w.week_end})",
+                "milestone_id": None,
+                "milestone_title": "",
+                "title": f"Progress Report ({w.week_start} to {w.week_end})",
                 "created_at": w.created_at.isoformat(),
                 "pdf_url": w.pdf_url,
                 "hours_worked": float(w.total_hours),
-                "type": "Weekly Report"
+                "type": "Progress Report",
             })
 
-    # 4. Active Draft (pending approval) — only for the CURRENT milestone window
-    active_draft = AIReportDraft.objects.filter(
-        contract=contract,
-        status=AIReportDraft.Status.DRAFT
-    ).order_by("-created_at").first()
+    milestone_drafts = list(
+        AIReportDraft.objects.filter(contract=contract, freelancer=freelancer)
+        .exclude(status=AIReportDraft.Status.REJECTED)
+        .order_by("-updated_at")
+    )
 
-    # 5. Qdrant status
+    active_draft = None
+    if active_milestone_obj:
+        active_draft = next(
+            (
+                d
+                for d in milestone_drafts
+                if d.milestone_id == active_milestone_obj.id
+                and d.status in [AIReportDraft.Status.DRAFT, AIReportDraft.Status.COMPILING]
+            ),
+            None,
+        )
+    if not active_draft:
+        active_draft = next(
+            (d for d in milestone_drafts if d.status in [AIReportDraft.Status.DRAFT, AIReportDraft.Status.COMPILING]),
+            None,
+        )
+
     qdrant_obj = getattr(contract, "qdrant_collection", None)
     qdrant_status = {
         "is_initialized": bool(qdrant_obj and qdrant_obj.is_initialized),
         "collection_name": qdrant_obj.collection_name if qdrant_obj else f"contract_{contract.id}_fl_{freelancer.id}",
         "vectors_count": qdrant_obj.vectors_count if qdrant_obj else 0,
     }
-
-    # 6. Latest conversation — ISOLATED to current milestone window.
-    # After a PDF is approved, the old conversation is closed (is_active=False).
-    # This guarantees milestone 2 gets a fresh conversation.
-    conversation_qs = AIConversation.objects.filter(
-        contract=contract,
-        freelancer=freelancer,
-        is_active=True
-    ).order_by("-updated_at")
-    if milestone_started_at:
-        # Prefer conversations that started after the current milestone was funded
-        conversation = conversation_qs.filter(created_at__gte=milestone_started_at).first()
-        if not conversation:
-            # No fresh conversation yet — return None so frontend starts a new one
-            conversation = None
-    else:
-        conversation = conversation_qs.first()
 
     return {
         "contract": {
@@ -178,24 +166,24 @@ def get_ai_context_bundle(contract_id: int, user_id: int) -> Optional[Dict[str, 
         "stats": stats,
         "previous_reports": previous_reports,
         "active_draft": active_draft,
+        "milestone_drafts": milestone_drafts,
         "qdrant_status": qdrant_status,
-        "conversation": conversation,
     }
 
 
-def get_contract_ai_history(contract_id: int, user_id: int) -> Dict[str, Any]:
-    """Retrieves conversation history and drafts for a contract."""
-    conversations = list(AIConversation.objects.filter(
-        contract_id=contract_id,
-        freelancer_id=user_id
-    ).prefetch_related("drafts").order_by("-created_at"))
+def get_contract_ai_history(contract_id: int, user_id: int) -> Optional[Dict[str, Any]]:
+    """Retrieves past AI report drafts for an authorized contract participant."""
+    try:
+        contract = Contract.objects.select_related("bid__project", "bid__freelancer").get(id=contract_id)
+    except Contract.DoesNotExist:
+        return None
 
-    drafts = list(AIReportDraft.objects.filter(
-        contract_id=contract_id,
-        freelancer_id=user_id
-    ).order_by("-created_at"))
+    if user_id not in (contract.bid.freelancer_id, contract.bid.project.client_id):
+        return None
 
-    return {
-        "conversations": conversations,
-        "drafts": drafts,
-    }
+    drafts = list(
+        AIReportDraft.objects.filter(contract_id=contract_id)
+        .select_related("milestone")
+        .order_by("-created_at")
+    )
+    return {"drafts": drafts}

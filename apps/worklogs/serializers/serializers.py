@@ -190,24 +190,6 @@ class DeliverableApprovalSerializer(serializers.Serializer):
     )
 
 
-class AIChatMessageSerializer(serializers.Serializer):
-    """Serializer for AI chat messages."""
-    message = serializers.CharField(required=True)
-    chat_history = serializers.ListField(
-        child=serializers.DictField(),
-        required=False,
-        default=list,
-        help_text="Previous chat messages"
-    )
-
-
-class AIChatResponseSerializer(serializers.Serializer):
-    """Serializer for AI chat responses."""
-    message = serializers.CharField()
-    report_ready = serializers.BooleanField()
-    report_data = serializers.DictField(required=False, allow_null=True)
-
-
 class FileUploadSerializer(serializers.Serializer):
     """Serializer for file uploads."""
     file = serializers.FileField(required=True)
