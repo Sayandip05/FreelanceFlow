@@ -34,6 +34,7 @@ env = environ.Env(
     GROQ_API_KEY=(str, ""),
     GROQ_MODEL=(str, "openai/gpt-oss-120b"),
     GEMINI_API_KEY=(str, ""),
+    GEMINI_MODEL=(str, "gemini-2.0-flash"),
     GEMINI_EMBEDDING_MODEL=(str, "gemini-embedding-001"),
     LANGSMITH_API_KEY=(str, ""),
     LANGSMITH_PROJECT=(str, "freelanceflow"),
@@ -311,34 +312,7 @@ CELERY_TASK_EXPIRES = 7200  # 2 hours — applies to all tasks unless overridden
 # Beat schedule (for periodic tasks)
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 
-# Celery Beat — Periodic Task Schedule
-# Defines the recurring tasks run by `celery beat`.
-from celery.schedules import crontab  # noqa: E402
-
-CELERY_BEAT_SCHEDULE = {
-    # ── Progress Reports ──────────────────────────────────────────────────────
-    # Fires at 12:05 AM every day.
-    # Checks all ReportSchedules where next_report_date <= today and enqueues
-    # AI report generation for each. Advances next_report_date after queuing.
-    "trigger-scheduled-reports-daily": {
-        "task": "apps.worklogs.tasks.trigger_scheduled_reports",
-        "schedule": crontab(hour=0, minute=5),
-    },
-    # Fires at 9:00 AM every day.
-    # Sends freelancer in-app notification if report is due within 3 days.
-    "check-upcoming-report-deadlines-daily": {
-        "task": "apps.worklogs.tasks.check_upcoming_report_deadlines",
-        "schedule": crontab(hour=9, minute=0),
-    },
-    # ── Legacy Weekly Sweep (contracts without a ReportSchedule) ─────────────
-    # Runs every Sunday at 11:59 PM.
-    # Targets contracts that don't have a configured ReportSchedule.
-    # Contracts with an active ReportSchedule are handled by the daily task above.
-    "generate-weekly-reports-sunday": {
-        "task": "apps.worklogs.tasks.generate_weekly_reports_for_all_contracts",
-        "schedule": crontab(hour=23, minute=59, day_of_week=0),
-    },
-}
+CELERY_BEAT_SCHEDULE = {}
 
 # Razorpay
 RAZORPAY_KEY_ID = env("RAZORPAY_KEY_ID")
@@ -357,8 +331,9 @@ AZURE_CONTAINER_NAME = env("AZURE_CONTAINER_NAME", default="media")
 GROQ_API_KEY = env("GROQ_API_KEY")
 GROQ_MODEL = env("GROQ_MODEL")
 
-# Google Gemini (Fallback LLM & Vector Embeddings for Qdrant)
+# Google Gemini (Secondary LLM & Vector Embeddings for Qdrant)
 GEMINI_API_KEY = env("GEMINI_API_KEY")
+GEMINI_MODEL = env("GEMINI_MODEL", default="gemini-2.0-flash")
 GEMINI_EMBEDDING_MODEL = env("GEMINI_EMBEDDING_MODEL", default="gemini-embedding-001")
 
 # Qdrant Vector Cloud (for contract scope and requirement grounding)

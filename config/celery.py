@@ -46,32 +46,24 @@ app.conf.update(
             'routing_key': 'freelanceflow.high',
         },
         
-        # Low priority tasks (reports, PDFs)
+        # Low priority / background worklog tasks (PDFs, Qdrant, email)
+        'apps.worklogs.tasks.compile_ai_draft_pdf_task': {
+            'queue': 'freelanceflow_low_priority',
+            'routing_key': 'freelanceflow.low',
+        },
+        'apps.worklogs.tasks.initialize_qdrant_collection_task': {
+            'queue': 'freelanceflow_low_priority',
+            'routing_key': 'freelanceflow.low',
+        },
+        'apps.worklogs.tasks.delete_qdrant_collection_task': {
+            'queue': 'freelanceflow_low_priority',
+            'routing_key': 'freelanceflow.low',
+        },
         'apps.worklogs.tasks.generate_pdf_task': {
             'queue': 'freelanceflow_low_priority',
             'routing_key': 'freelanceflow.low',
         },
-        'apps.worklogs.tasks.generate_ai_report_task': {
-            'queue': 'freelanceflow_low_priority',
-            'routing_key': 'freelanceflow.low',
-        },
-        'apps.worklogs.tasks.generate_weekly_reports_for_all_contracts': {
-            'queue': 'freelanceflow_low_priority',
-            'routing_key': 'freelanceflow.low',
-        },
-        'apps.worklogs.tasks.trigger_scheduled_reports': {
-            'queue': 'freelanceflow_low_priority',
-            'routing_key': 'freelanceflow.low',
-        },
-        'apps.worklogs.tasks.check_upcoming_report_deadlines': {
-            'queue': 'freelanceflow_low_priority',
-            'routing_key': 'freelanceflow.low',
-        },
         'apps.worklogs.tasks.notify_client_new_report': {
-            'queue': 'freelanceflow_low_priority',
-            'routing_key': 'freelanceflow.low',
-        },
-        'apps.worklogs.tasks.notify_freelancer_report_upcoming': {
             'queue': 'freelanceflow_low_priority',
             'routing_key': 'freelanceflow.low',
         },
