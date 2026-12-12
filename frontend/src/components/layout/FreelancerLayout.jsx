@@ -101,7 +101,7 @@ const HelpModal = ({ onClose }) => {
             <BookOpen className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
             <div>
               <p className="text-sm font-semibold text-gray-900">AI Worklog Guide</p>
-              <p className="text-xs text-gray-500">Submit work updates in real-time chat to auto-generate weekly client reports.</p>
+              <p className="text-xs text-gray-500">Pick your funded milestone, click Generate Worklog Form, edit if needed, and submit the PDF directly to the client.</p>
             </div>
           </div>
         </div>
