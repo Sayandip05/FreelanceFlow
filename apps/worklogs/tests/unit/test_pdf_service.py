@@ -26,11 +26,26 @@ class PDFServiceTests(TestCase):
         self.bid = make_bid(self.project, self.freelancer)
         self.contract = make_contract(self.bid)
 
-    def test_upload_to_azure_blob_local_fallback(self):
+    def test_upload_to_azure_blob_fails_fast_when_unconfigured(self):
+        with self.settings(AZURE_STORAGE_CONNECTION_STRING=""):
+            with self.assertRaises(RuntimeError):
+                upload_to_azure_blob(b"%PDF-1.4 test", f"reports/{self.contract.id}/report_test.pdf")
+
+    @patch("azure.storage.blob.generate_blob_sas", return_value="sig=mock_sas")
+    @patch("azure.storage.blob.BlobServiceClient.from_connection_string")
+    def test_upload_to_azure_blob_success(self, mock_from_conn, mock_sas):
+        mock_client = MagicMock()
+        mock_client.account_name = "ffstorage"
+        mock_client.credential.account_key = "fakekey"
+        mock_from_conn.return_value = mock_client
+
         pdf_bytes = b"%PDF-1.4 test content"
         blob_name = f"reports/{self.contract.id}/report_test.pdf"
-        url = upload_to_azure_blob(pdf_bytes, blob_name)
+        with self.settings(AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=ffstorage;AccountKey=fakekey"):
+            url = upload_to_azure_blob(pdf_bytes, blob_name)
+        self.assertIn("https://ffstorage.blob.core.windows.net/", url)
         self.assertIn("report_test.pdf", url)
+        self.assertIn("sig=mock_sas", url)
 
     @patch("apps.worklogs.services.pdf_service.upload_to_azure_blob")
     def test_generate_weekly_report_pdf(self, mock_upload):
