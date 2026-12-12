@@ -3,7 +3,5 @@ from .views import (
     WeeklyReportViewSet,
     DeliveryProofViewSet,
     DeliverableViewSet,
-    AIChatViewSet,
     FileUploadViewSet,
-    ReportScheduleViewSet,
 )

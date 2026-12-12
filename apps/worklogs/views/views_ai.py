@@ -1,30 +1,35 @@
 """
-API Views for AI Worklog & Weekly Report System.
-Supports async agent execution, context bundle assembly, and draft approval.
+API Views for 1-Click AI Worklog & Milestone Report System.
+
+- GET  /api/worklogs/ai/context/?contract={id}  -> Split-screen workspace bundle
+- POST /api/worklogs/ai/generate/               -> Synchronous 1-click AI form draft generation (fail-fast)
+- POST /api/worklogs/ai/approve/                -> Async Redis/Celery PDF build, Azure upload & submit (202 Accepted)
+- GET  /api/worklogs/ai/history/?contract={id}  -> Draft & report history
 """
 import logging
-from rest_framework import views, permissions, status
+from django.db import transaction
+from rest_framework import permissions, status, views
 from rest_framework.response import Response
 
-logger = logging.getLogger("apps.worklogs")
-from asgiref.sync import async_to_sync
 from apps.bidding.models import Contract
-from apps.worklogs.serializers.serializers_ai import (
-    AIContextBundleSerializer,
-    AIChatRequestSerializer,
-    AIApproveRequestSerializer,
-    AIConversationSerializer,
-    AIDraftSerializer,
-)
+from apps.payments.models.models_milestone import PaymentMilestone
+from apps.worklogs.models import AIReportDraft
 from apps.worklogs.selectors_ai import get_ai_context_bundle, get_contract_ai_history
-from apps.worklogs.services.ai_service import run_ai_worklog_agent
+from apps.worklogs.serializers.serializers_ai import (
+    AIApproveRequestSerializer,
+    AIContextBundleSerializer,
+    AIDraftSerializer,
+    AIGenerateRequestSerializer,
+)
+from apps.worklogs.services.ai_service import generate_milestone_worklog_draft
+
+logger = logging.getLogger("apps.worklogs")
 
 
 class AIContextView(views.APIView):
     """
     GET /api/worklogs/ai/context/?contract={id}
-    Returns complete context bundle for the split-screen AI workspace:
-    Contract details, deliverables, stats, past PDF reports, active draft, Qdrant status.
+    Returns complete context bundle for the split-screen milestone worklog workspace.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -35,7 +40,6 @@ class AIContextView(views.APIView):
                 {"error": "contract query parameter is required", "code": "validation_error"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-
 
         try:
             contract_id = int(contract_id)
@@ -56,25 +60,23 @@ class AIContextView(views.APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-class AIChatView(views.APIView):
+class AIGenerateDraftView(views.APIView):
     """
-    POST /api/worklogs/ai/chat/
-    Invokes the 3-node LangGraph agent:
-    Runs context_assembler (PG + Qdrant) -> report_generator (Groq LLaMA 3.3 70B).
-    Returns conversational reply and structured draft if drafted.
+    POST /api/worklogs/ai/generate/
+    Synchronously generates a structured 3-section editable milestone worklog form
+    from PostgreSQL ground truth and strict Qdrant memory. Fails loudly on errors.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
-        serializer = AIChatRequestSerializer(data=request.data)
+        serializer = AIGenerateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         contract_id = serializer.validated_data["contract"]
-        message = serializer.validated_data["message"]
-        conversation_id = serializer.validated_data.get("conversation_id")
         milestone_id = serializer.validated_data.get("milestone_id")
+        notes = serializer.validated_data.get("notes", "")
+        force_regenerate = serializer.validated_data.get("force_regenerate", False)
 
-        # Verify contract access
         try:
             contract = Contract.objects.select_related("bid__freelancer").get(id=contract_id)
         except Contract.DoesNotExist:
@@ -85,43 +87,37 @@ class AIChatView(views.APIView):
 
         if contract.bid.freelancer_id != request.user.id:
             return Response(
-                {"error": "Only the assigned freelancer may use the AI Worklog Assistant", "code": "forbidden"},
+                {"error": "Only the assigned freelancer may generate milestone worklogs.", "code": "forbidden"},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Run async agent
-        agent_result = async_to_sync(run_ai_worklog_agent)(
-            contract_id=contract_id,
-            freelancer_id=request.user.id,
-            user_message=message,
-            action="chat",
-            conversation_id=conversation_id,
-            milestone_id=milestone_id,
-        )
-
-        if agent_result.get("error"):
-            return Response(
-                {"error": agent_result["error"], "code": "agent_error"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        try:
+            result = generate_milestone_worklog_draft(
+                contract_id=contract_id,
+                freelancer_id=request.user.id,
+                milestone_id=milestone_id,
+                notes=notes,
+                force_regenerate=force_regenerate,
             )
-
-        return Response({
-            "reply": agent_result.get("reply"),
-            "conversation_id": agent_result.get("conversation_id"),
-            "is_draft_ready": agent_result.get("is_draft_ready", False),
-            "draft": agent_result.get("draft"),
-            "draft_id": agent_result.get("draft_id"),
-        }, status=status.HTTP_200_OK)
+            return Response(result, status=status.HTTP_200_OK)
+        except ValueError as val_exc:
+            return Response(
+                {"error": str(val_exc), "code": "validation_error"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception as exc:
+            logger.error("Synchronous worklog form generation failed for contract %s: %s", contract_id, exc, exc_info=True)
+            return Response(
+                {"error": str(exc), "code": "generation_failed"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
 
 class AIApproveDraftView(views.APIView):
     """
     POST /api/worklogs/ai/approve/
-    Triggers the pdf_builder node:
-    Compiles WeasyPrint HTML->PDF, uploads to Azure Blob Storage, returns SAS URL.
-
-    Security: draft_id is validated to belong to the caller's contract before
-    the async agent is invoked (prevents cross-contract draft IDOR).
+    Saves freelancer's edited form fields, locks draft in COMPILING state,
+    and enqueues Redis/Celery worker (compile_ai_draft_pdf_task) returning 202 Accepted.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -148,92 +144,119 @@ class AIApproveDraftView(views.APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Security: if a specific draft_id is supplied, verify it belongs to THIS
-        # contract AND this freelancer before dispatching the async agent.
-        # Without this check a freelancer could compile another contract's draft (IDOR).
         if draft_id:
-            from apps.worklogs.models import AIReportDraft
-            draft_owned = AIReportDraft.objects.filter(
-                id=draft_id,
-                contract_id=contract_id,
-                freelancer=request.user,
-            ).exists()
-            if not draft_owned:
+            draft = AIReportDraft.objects.filter(id=draft_id, contract_id=contract_id).first()
+            if not draft:
                 return Response(
-                    {
-                        "error": "Draft not found or does not belong to this contract.",
-                        "code": "forbidden",
-                    },
+                    {"error": "Draft not found or does not belong to this contract.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if draft.freelancer_id != request.user.id:
+                return Response(
+                    {"error": "Draft not found or does not belong to this freelancer.", "code": "forbidden"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
+        else:
+            draft = (
+                AIReportDraft.objects.filter(contract_id=contract_id, freelancer=request.user)
+                .order_by("-created_at")
+                .first()
+            )
+            if not draft:
+                return Response(
+                    {"error": "No generated worklog draft found to submit.", "code": "not_found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
-        # Run agent with action="approve" synchronously for instant reliability
-        from apps.worklogs.services.ai_service import run_ai_worklog_agent
-        from asgiref.sync import async_to_sync
-
-        try:
-            agent_result = async_to_sync(run_ai_worklog_agent)(
-                contract_id=contract_id,
-                freelancer_id=request.user.id,
-                user_message="Approve and generate official PDF report",
-                action="approve",
-                draft_id=draft_id,
-                milestone_id=milestone_id,
-                draft_data=draft_data,
+        if draft.status == AIReportDraft.Status.APPROVED:
+            return Response(
+                {"error": "This milestone draft has already been approved and submitted.", "code": "conflict"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if draft.status == AIReportDraft.Status.COMPILING:
+            return Response(
+                {"error": "PDF compilation is already in progress for this draft.", "code": "conflict"},
+                status=status.HTTP_409_CONFLICT,
             )
 
-            # Notify via WebSocket if push is available
-            try:
-                from apps.payments.consumers import push_contract_event
-                push_contract_event(
-                    contract_id=contract_id,
-                    event_type="ai_draft_pdf_ready",
-                    payload={
-                        "draft_id": agent_result.get("draft_id"),
-                        "pdf_url": agent_result.get("pdf_url"),
-                        "reply": agent_result.get("reply"),
-                    }
+        target_mid = milestone_id or draft.milestone_id
+        milestone = (
+            PaymentMilestone.objects.filter(contract_id=contract_id, id=target_mid).first()
+            if target_mid
+            else PaymentMilestone.objects.filter(
+                contract_id=contract_id,
+                status=PaymentMilestone.Status.IN_PROGRESS,
+            ).order_by("order", "created_at").first()
+        )
+        if not milestone:
+            return Response(
+                {"error": "Target milestone not found for this contract.", "code": "validation_error"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if milestone.status != PaymentMilestone.Status.IN_PROGRESS:
+            return Response(
+                {"error": "Only an In-Progress funded milestone can be submitted.", "code": "validation_error"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            locked_draft = AIReportDraft.objects.select_for_update().get(id=draft.id)
+            if locked_draft.status in (AIReportDraft.Status.APPROVED, AIReportDraft.Status.COMPILING):
+                return Response(
+                    {"error": "Draft is already compiling or submitted.", "code": "conflict"},
+                    status=status.HTTP_409_CONFLICT,
                 )
-            except Exception as wse:
-                logger.warning("Failed to push ai_draft_pdf_ready WebSocket event: %s", wse)
 
-            if agent_result.get("error"):
-                return Response({
-                    "error": agent_result["error"],
-                    "code": "compilation_failed",
-                }, status=status.HTTP_400_BAD_REQUEST)
+            if isinstance(draft_data, dict):
+                if draft_data.get("title"):
+                    locked_draft.title = str(draft_data["title"])[:255]
+                if draft_data.get("section_summary"):
+                    locked_draft.section_summary = str(draft_data["section_summary"])
+                if isinstance(draft_data.get("section_deliverables"), list):
+                    locked_draft.section_deliverables = draft_data["section_deliverables"]
+                if draft_data.get("section_next_steps"):
+                    locked_draft.section_next_steps = str(draft_data["section_next_steps"])
 
-            return Response({
+            locked_draft.milestone = milestone
+            locked_draft.status = AIReportDraft.Status.COMPILING
+            locked_draft.last_error = ""
+            locked_draft.save()
+
+        from apps.worklogs.tasks import compile_ai_draft_pdf_task
+        try:
+            compile_ai_draft_pdf_task.delay(
+                contract_id=contract_id,
+                freelancer_id=request.user.id,
+                draft_id=draft.id,
+                milestone_id=milestone.id,
+            )
+        except Exception as broker_exc:
+            logger.error("Failed to enqueue Redis/Celery task for draft %s: %s", draft.id, broker_exc, exc_info=True)
+            AIReportDraft.objects.filter(id=draft.id, status=AIReportDraft.Status.COMPILING).update(
+                status=AIReportDraft.Status.DRAFT,
+                last_error=f"Queue dispatch failed: {broker_exc}",
+            )
+            return Response(
+                {"error": f"Background worker dispatch failed: {broker_exc}", "code": "queue_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response(
+            {
                 "success": True,
-                "message": "Report approved and compiled into official PDF.",
-                "draft_id": agent_result.get("draft_id") or draft_id,
-                "pdf_url": agent_result.get("pdf_url"),
-                "status": "APPROVED",
-            }, status=status.HTTP_200_OK)
-
-        except Exception as exc:
-            logger.error("Synchronous PDF generation error for draft %s: %s", draft_id, exc)
-            # Fallback to queuing via celery if synchronous throws
-            try:
-                from apps.worklogs.tasks import compile_ai_draft_pdf_task
-                compile_ai_draft_pdf_task.delay(
-                    contract_id=contract_id,
-                    freelancer_id=request.user.id,
-                    draft_id=draft_id,
-                )
-            except Exception:
-                pass
-            return Response({
-                "success": True,
-                "message": "PDF generation queued. You will be notified when it is ready.",
-                "draft_id": draft_id,
-            }, status=status.HTTP_202_ACCEPTED)
+                "message": "PDF compilation & submission queued with background worker.",
+                "draft_id": draft.id,
+                "milestone_id": milestone.id,
+                "status": "COMPILING",
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
 
 
 class AIHistoryView(views.APIView):
     """
     GET /api/worklogs/ai/history/?contract={id}
-    Returns conversation transcripts and past report drafts for a contract.
+    Returns past AI report drafts for an authorized contract user.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -254,7 +277,13 @@ class AIHistoryView(views.APIView):
             )
 
         history = get_contract_ai_history(contract_id, request.user.id)
-        return Response({
-            "conversations": AIConversationSerializer(history["conversations"], many=True).data,
-            "drafts": AIDraftSerializer(history["drafts"], many=True).data,
-        }, status=status.HTTP_200_OK)
+        if not history:
+            return Response(
+                {"error": "Contract not found or access denied", "code": "not_found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response(
+            {"drafts": AIDraftSerializer(history["drafts"], many=True).data},
+            status=status.HTTP_200_OK,
+        )
