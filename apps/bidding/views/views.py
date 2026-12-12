@@ -201,11 +201,11 @@ class ContractViewSet(viewsets.ModelViewSet):
         if user.role == 'FREELANCER':
             return Contract.objects.filter(
                 bid__freelancer=user
-            ).select_related('bid__project', 'bid__freelancer')
+            ).select_related('bid__project', 'bid__freelancer').prefetch_related('milestones')
         else:
             return Contract.objects.filter(
                 bid__project__client=user
-            ).select_related('bid__project', 'bid__freelancer')
+            ).select_related('bid__project', 'bid__freelancer').prefetch_related('milestones')
 
     def get_serializer_class(self):
         if self.action == 'list':

@@ -121,6 +121,7 @@ class ContractListSerializer(serializers.ModelSerializer):
     project_title = serializers.CharField(source='bid.project.title', read_only=True)
     freelancer_name = serializers.CharField(source='bid.freelancer.full_name', read_only=True)
     client_name = serializers.CharField(source='bid.project.client.full_name', read_only=True)
+    milestones = serializers.SerializerMethodField()
 
     class Meta:
         model = Contract
@@ -136,7 +137,13 @@ class ContractListSerializer(serializers.ModelSerializer):
             'start_date',
             'is_active',
             'status',
+            'milestones',
         ]
         read_only_fields = [
             'id', 'agreed_amount', 'start_date', 'is_active', 'status',
         ]
+
+    def get_milestones(self, obj):
+        from apps.payments.serializers import PaymentMilestoneSerializer
+        ordered = sorted(obj.milestones.all(), key=lambda m: (m.order or 0, m.created_at))
+        return PaymentMilestoneSerializer(ordered, many=True).data
