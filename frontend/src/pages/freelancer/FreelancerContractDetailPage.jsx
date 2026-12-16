@@ -5,9 +5,9 @@ import {
   IndianRupee, User, MessageSquare, Upload, Download,
   ExternalLink, ChevronRight, FileText, Check, X,
   CreditCard, Sparkles, RefreshCw, AlertCircle, Calendar,
-  Briefcase, Send, Lock, Unlock, Eye, Wallet
+  Briefcase, Send, Lock, Unlock, Eye, Wallet, Star
 } from 'lucide-react'
-import { contractsAPI } from '../../api/bids'
+import { contractsAPI, reviewsAPI } from '../../api/bids'
 import { paymentsAPI } from '../../api/payments'
 import { deliverableAPI, uploadAPI } from '../../api/worklogs'
 import { formatCurrency } from '../../utils/formatCurrency'
@@ -34,6 +34,14 @@ export default function FreelancerContractDetailPage() {
   const [showSubmitModal, setShowSubmitModal] = useState(false)
   const [selectedMilestone, setSelectedMilestone] = useState(null)
   const [showDisputeModal, setShowDisputeModal] = useState(false)
+
+  // Client Rating & Review State
+  const [existingReview, setExistingReview] = useState(null)
+  const [showRatingModal, setShowRatingModal] = useState(false)
+  const [selectedRating, setSelectedRating] = useState(5)
+  const [hoverRating, setHoverRating] = useState(0)
+  const [reviewText, setReviewText] = useState('')
+  const [submittingRating, setSubmittingRating] = useState(false)
 
   // Submit Deliverable Form
   const [submitForm, setSubmitForm] = useState({
@@ -156,29 +164,69 @@ export default function FreelancerContractDetailPage() {
   const loadContractData = async () => {
     setLoading(true)
     try {
-      const [contractRes, milestonesRes, deliverablesRes] = await Promise.allSettled([
+      const [contractRes, milestonesRes, deliverablesRes, reviewsRes] = await Promise.allSettled([
         contractsAPI.getContractDetail(contractId),
         paymentsAPI.getMilestones(contractId),
         deliverableAPI.getDeliverables(contractId),
+        reviewsAPI.getContractReviews(contractId),
       ])
 
+      let contractObj = null
+      let ms = []
       if (contractRes.status === 'fulfilled') {
-        console.log('Contract detail response:', contractRes.value.data)
-        setContract(contractRes.value.data)
+        contractObj = contractRes.value.data
+        setContract(contractObj)
       }
       if (milestonesRes.status === 'fulfilled') {
-        console.log('Milestones response:', milestonesRes.value.data)
-        setMilestones(milestonesRes.value.data?.results || milestonesRes.value.data || [])
+        ms = milestonesRes.value.data?.results || milestonesRes.value.data || []
+        setMilestones(ms)
       } else {
         console.error('Milestones request rejected:', milestonesRes.reason)
       }
       if (deliverablesRes.status === 'fulfilled') {
         setDeliverables(deliverablesRes.value.data?.results || deliverablesRes.value.data || [])
       }
+
+      let freelancerReview = null
+      if (reviewsRes.status === 'fulfilled') {
+        const rList = reviewsRes.value.data?.results || reviewsRes.value.data || []
+        freelancerReview = rList.find((r) => r.reviewer_type === 'FREELANCER') || null
+        setExistingReview(freelancerReview)
+      }
+
+      const allMilestonesReleased = ms.length > 0 && ms.every((m) => m.status === 'APPROVED' || m.status === 'PAID')
+      const isCompletedContract = allMilestonesReleased || (contractObj && !contractObj.is_active && contractObj.status === 'COMPLETED')
+      if (isCompletedContract && !freelancerReview) {
+        setShowRatingModal(true)
+      }
     } catch (e) {
       console.error('Error loading contract data:', e)
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleSubmitClientRating = async () => {
+    if (!selectedRating || selectedRating < 1) {
+      toast.warning('Please select a star rating from 1 to 5 stars.')
+      return
+    }
+    setSubmittingRating(true)
+    try {
+      await reviewsAPI.createReview({
+        contract_id: parseInt(contractId, 10),
+        rating: selectedRating,
+        review_text: reviewText.trim(),
+      })
+      toast.success(`Thank you! Your ${selectedRating}-star review for the client has been submitted.`, 'Rating Submitted')
+      setShowRatingModal(false)
+      setReviewText('')
+      loadContractData()
+    } catch (err) {
+      console.error('Error submitting client rating:', err)
+      toast.error(err.response?.data?.error || err.response?.data?.message || 'Failed to submit client rating.')
+    } finally {
+      setSubmittingRating(false)
     }
   }
 
@@ -227,12 +275,13 @@ export default function FreelancerContractDetailPage() {
     setActionLoading(true)
     try {
       await paymentsAPI.raiseDispute(contractId, disputeForm.reason, disputeForm.description)
+      toast.success('Dispute submitted. Our support team has been notified.')
       setShowDisputeModal(false)
+      setDisputeForm({ reason: 'PAYMENT_DELAY', description: '' })
       loadContractData()
     } catch (e) {
       console.error(e)
-      setShowDisputeModal(false)
-      loadContractData()
+      toast.error(e.response?.data?.error || e.response?.data?.message || 'Failed to submit dispute.')
     } finally {
       setActionLoading(false)
     }
@@ -308,10 +357,39 @@ export default function FreelancerContractDetailPage() {
       <div className="flex items-center justify-between">
         <button
           onClick={() => navigate('/freelancer/contracts')}
-          className="inline-flex items-center gap-2 text-sm font-bold text-gray-600 hover:text-primary-600 transition-colors"
+          className="inline-flex items-center gap-2 text-sm font-bold text-gray-600 hover:text-primary-600 transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" /> Back to My Contracts
         </button>
+
+        <div className="flex items-center gap-2.5">
+          {((milestones.length > 0 && milestones.every((m) => m.status === 'APPROVED' || m.status === 'PAID')) || (!contract.is_active && contract.status === 'COMPLETED')) && (
+            existingReview ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 text-xs font-bold">
+                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                Client Rated {existingReview.rating}/5
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowRatingModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+              >
+                <Star className="w-3.5 h-3.5 fill-white" />
+                Rate Client
+              </button>
+            )
+          )}
+          {contract.is_active && contract.status === 'ACTIVE' && (
+            <button
+              type="button"
+              onClick={() => setShowDisputeModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-50 text-amber-700 border border-amber-200 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" /> Raise Dispute
+            </button>
+          )}
+        </div>
       </div>
 
       {/* ── Proposal Acceptance Banner ──────────────────────────────────── */}
@@ -712,7 +790,7 @@ export default function FreelancerContractDetailPage() {
                           <p className="text-[10px] text-gray-400">PNG, JPG, GIF, PDF up to 10MB</p>
                         </>
                       )}
-                      {submitForm.files_link && (submitForm.files_link.includes('worklogs/uploads/') || submitForm.files_link.includes('placeholder-azure-blob-url')) && (
+                      {submitForm.files_link && submitForm.files_link.includes('worklogs/uploads/') && (
                         <p className="text-[10px] text-emerald-600 font-semibold mt-2 break-all">
                           Selected File: {submitForm.files_link.split('/').pop()}
                         </p>
@@ -794,6 +872,106 @@ export default function FreelancerContractDetailPage() {
                 {actionLoading ? 'Submitting...' : 'Submit Dispute to Support'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Rate Client Pop-up Modal ────────────────────────────────────────── */}
+      {showRatingModal && (
+        <div className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl border border-gray-100 text-center space-y-5 relative animate-in zoom-in-95 duration-200">
+            <button
+              type="button"
+              onClick={() => setShowRatingModal(false)}
+              className="absolute top-5 right-5 text-gray-400 hover:text-gray-600 p-1 rounded-lg cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-500 flex items-center justify-center shadow-lg shadow-amber-500/10">
+              <Star className="w-9 h-9 fill-amber-400 stroke-amber-500" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-600 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+                Contract Completed
+              </span>
+              <h3 className="text-xl font-extrabold text-gray-900 pt-1">
+                Rate Your Client Experience
+              </h3>
+              <p className="text-xs text-gray-500 leading-relaxed max-w-sm mx-auto">
+                All milestones for <strong className="text-gray-800">{project.title || 'this project'}</strong> are complete. Rate your experience working with <strong className="text-gray-800">{clientName}</strong>.
+              </p>
+            </div>
+
+            <div className="py-1">
+              <div className="flex items-center justify-center gap-2">
+                {[1, 2, 3, 4, 5].map((starVal) => {
+                  const isHighlighted = starVal <= (hoverRating || selectedRating)
+                  return (
+                    <button
+                      key={starVal}
+                      type="button"
+                      onMouseEnter={() => setHoverRating(starVal)}
+                      onMouseLeave={() => setHoverRating(0)}
+                      onClick={() => setSelectedRating(starVal)}
+                      className="p-1 focus:outline-none transition-transform hover:scale-125 active:scale-90 cursor-pointer"
+                    >
+                      <Star
+                        className={`w-10 h-10 transition-colors ${
+                          isHighlighted
+                            ? 'fill-amber-400 text-amber-400 drop-shadow-sm'
+                            : 'text-gray-200 fill-gray-100'
+                        }`}
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="text-xs font-bold text-amber-600 mt-2">
+                {selectedRating === 5 && '★★★★★ 5 Stars — Exceptional Client!'}
+                {selectedRating === 4 && '★★★★☆ 4 Stars — Very Good Experience'}
+                {selectedRating === 3 && '★★★☆☆ 3 Stars — Good / Satisfactory'}
+                {selectedRating === 2 && '★★☆☆☆ 2 Stars — Challenging Communication'}
+                {selectedRating === 1 && '★☆☆☆☆ 1 Star — Unsatisfactory'}
+              </p>
+            </div>
+
+            <textarea
+              rows={3}
+              value={reviewText}
+              onChange={(e) => setReviewText(e.target.value)}
+              placeholder="Optional feedback on communication, clarity, and payment promptness..."
+              className="w-full p-3 text-xs bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 text-left"
+            />
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowRatingModal(false)}
+                className="px-4 py-3 rounded-2xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs transition-colors cursor-pointer"
+              >
+                Later
+              </button>
+              <button
+                type="button"
+                disabled={submittingRating || selectedRating < 1}
+                onClick={handleSubmitClientRating}
+                className="flex-1 py-3 px-6 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm shadow-lg shadow-amber-500/25 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                {submittingRating ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Submitting...
+                  </>
+                ) : (
+                  <>
+                    <Star className="w-4 h-4 fill-white" />
+                    Submit {selectedRating}-Star Rating
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
