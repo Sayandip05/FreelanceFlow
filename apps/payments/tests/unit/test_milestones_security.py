@@ -111,3 +111,85 @@ class MilestoneAccessControlTests(TestCase):
 
         self.assertEqual(milestones_resp.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(progress_resp.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_dispute_endpoint_creates_payment_dispute_and_marks_contract_disputed(self):
+        from decimal import Decimal
+        from apps.payments.models import Payment, Escrow
+        from apps.payments.models.models_dispute import PaymentDispute
+        from apps.bidding.models import Contract
+
+        payment = Payment.objects.create(
+            contract=self.contract,
+            milestone=self.milestone,
+            total_amount=Decimal("5000.00"),
+            status=Payment.Status.ESCROWED,
+            razorpay_order_id="order_disp_test_1",
+        )
+        Escrow.objects.create(payment=payment, held_amount=Decimal("5000.00"))
+
+        api_client = self._auth_client(self.freelancer)
+        resp = api_client.post(
+            "/api/payments/disputes/",
+            {
+                "contract_id": self.contract.id,
+                "reason": "PAYMENT_DELAY",
+                "description": "Milestone completed but payment release is delayed.",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(PaymentDispute.objects.filter(payment=payment).exists())
+        self.contract.refresh_from_db()
+        self.assertEqual(self.contract.status, Contract.Status.DISPUTED)
+
+        # Duplicate active dispute rejected
+        dup_resp = api_client.post(
+            "/api/payments/disputes/",
+            {
+                "contract_id": self.contract.id,
+                "reason": "OTHER",
+                "description": "Duplicate attempt",
+            },
+            format="json",
+        )
+        self.assertEqual(dup_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_dispute_endpoint_blocks_unrelated_user(self):
+        api_client = self._auth_client(self.other_client)
+        resp = api_client.post(
+            "/api/payments/disputes/",
+            {"contract_id": self.contract.id, "reason": "OTHER", "description": "Unauthorized"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_release_payment_marks_contract_completed_when_all_milestones_paid(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+        from apps.payments.models import Payment, Escrow
+        from apps.payments.models.models_milestone import PaymentMilestone
+        from apps.payments.services import release_payment
+        from apps.bidding.models import Contract
+        from apps.users.models import FreelancerProfile
+
+        FreelancerProfile.objects.get_or_create(user=self.freelancer)
+        self.milestone.status = PaymentMilestone.Status.APPROVED
+        self.milestone.save()
+
+        payment = Payment.objects.create(
+            contract=self.contract,
+            milestone=self.milestone,
+            total_amount=Decimal("5000.00"),
+            status=Payment.Status.ESCROWED,
+            razorpay_order_id="order_release_comp_1",
+        )
+        Escrow.objects.create(payment=payment, held_amount=Decimal("5000.00"))
+
+        with patch("apps.worklogs.services.generate_delivery_proof"):
+            release_payment(self.contract, self.client_user, payment_id=payment.id)
+
+        self.contract.refresh_from_db()
+        self.milestone.refresh_from_db()
+        self.assertEqual(self.milestone.status, PaymentMilestone.Status.PAID)
+        self.assertFalse(self.contract.is_active)
+        self.assertEqual(self.contract.status, Contract.Status.COMPLETED)
