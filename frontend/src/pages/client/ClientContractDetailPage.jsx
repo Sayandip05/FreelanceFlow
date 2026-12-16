@@ -568,12 +568,11 @@ export default function ClientContractDetailPage() {
       await paymentsAPI.raiseDispute(contractId, disputeForm.reason, disputeForm.description)
       toast.success('Dispute raised. Our arbitration team will review within 24 hours.')
       setShowDisputeModal(false)
+      setDisputeForm({ reason: 'QUALITY_ISSUE', description: '' })
       loadContractData()
     } catch (e) {
       console.error(e)
-      toast.info('Dispute initiated. FreelanceFlow support has been alerted.')
-      setShowDisputeModal(false)
-      loadContractData()
+      toast.error(e.response?.data?.error || e.response?.data?.message || 'Failed to raise dispute.')
     } finally {
       setActionLoading(false)
     }
@@ -586,14 +585,13 @@ export default function ClientContractDetailPage() {
     setActionLoading(true)
     try {
       await paymentsAPI.terminateContract(contractId, 'CLIENT_REQUEST', terminateExplanation)
-      toast.success('Contract termination processed.')
+      toast.success('Contract termination request submitted.')
       setShowTerminateModal(false)
+      setTerminateExplanation('')
       loadContractData()
     } catch (e) {
       console.error(e)
-      toast.info('Contract termination requested.')
-      setShowTerminateModal(false)
-      loadContractData()
+      toast.error(e.response?.data?.error || e.response?.data?.message || 'Failed to request contract termination.')
     } finally {
       setActionLoading(false)
     }
