@@ -30,11 +30,6 @@ from .services_announcement import (
     create_announcement,
     get_active_announcements,
 )
-from .services_digest import (
-    create_digest_subscription,
-    get_pending_digests,
-    send_digest,
-)
 from .services_push import (
     PushNotificationService,
     push_service,
