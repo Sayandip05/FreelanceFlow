@@ -107,3 +107,46 @@ class ContractViewTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(self.freelancer).access_token}")
         response = self.client.get(f"/api/contracts/{self.contract.id}/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_complete_contract_sets_completed_status(self):
+        from apps.bidding.services.services import complete_contract
+        updated = complete_contract(self.contract.id)
+        self.assertFalse(updated.is_active)
+        self.assertEqual(updated.status, Contract.Status.COMPLETED)
+
+    def test_contract_terminate_endpoint_creates_request(self):
+        from apps.bidding.models import ContractTerminationRequest
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(self.client_user).access_token}")
+        response = self.client.post(
+            f"/api/bidding/contracts/{self.contract.id}/terminate/",
+            {"reason": "CLIENT_REQUEST", "explanation": "Project requirements changed significantly."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(ContractTerminationRequest.objects.filter(contract=self.contract).exists())
+
+    def test_contract_terminate_requires_explanation(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(self.client_user).access_token}")
+        response = self.client.post(
+            f"/api/bidding/contracts/{self.contract.id}/terminate/",
+            {"reason": "CLIENT_REQUEST", "explanation": "   "},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_freelancer_can_rate_client_on_completed_contract(self):
+        from apps.bidding.services.services import complete_contract
+        from apps.users.models import ClientProfile
+        ClientProfile.objects.get_or_create(user=self.client_user)
+        complete_contract(self.contract.id)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(self.freelancer).access_token}")
+        response = self.client.post(
+            "/api/bidding/reviews/",
+            {"contract_id": self.contract.id, "rating": 5, "review_text": "Great client!"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.client_user.client_profile.refresh_from_db()
+        self.assertEqual(float(self.client_user.client_profile.average_rating), 5.0)
+        self.assertEqual(self.client_user.client_profile.total_reviews, 1)
