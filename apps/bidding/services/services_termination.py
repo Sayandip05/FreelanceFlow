@@ -268,6 +268,7 @@ def force_terminate_contract(
     
     with transaction.atomic():
         contract.is_active = False
+        contract.status = Contract.Status.TERMINATED
         contract.end_date = timezone.now()
         contract.termination_reason = reason
         contract.save()

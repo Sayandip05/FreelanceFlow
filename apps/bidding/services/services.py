@@ -441,6 +441,7 @@ def complete_contract(contract_id: int) -> Contract:
         raise NotFoundError("Contract not found.")
     
     contract.is_active = False
+    contract.status = Contract.Status.COMPLETED
     contract.end_date = timezone.now()
     contract.save()
 
