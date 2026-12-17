@@ -12,6 +12,7 @@ from .services import (
     process_contract_termination_payment,
     process_refund,
     initiate_payment_dispute,
+    initiate_contract_dispute,
     withdraw_funds,
 )
 from .services_currency import (

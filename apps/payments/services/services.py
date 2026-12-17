@@ -316,7 +316,7 @@ def release_payment(contract: Contract, client, payment_id: int = None) -> Payme
 
         # Credit the freelancer's wallet balance
         wallet, _ = Wallet.objects.select_for_update().get_or_create(user=contract.bid.freelancer)
-        wallet.balance += cut_info['freelancer_amount']
+        wallet.balance = Decimal(str(wallet.balance)) + Decimal(str(cut_info['freelancer_amount']))
         wallet.save()
 
         # Record Platform Earning
@@ -347,6 +347,7 @@ def release_payment(contract: Contract, client, payment_id: int = None) -> Payme
         all_milestones = PaymentMilestone.objects.filter(contract=contract)
         if all_milestones.exists() and all(m.status == PaymentMilestone.Status.PAID for m in all_milestones):
             contract.is_active = False
+            contract.status = Contract.Status.COMPLETED
             contract.end_date = timezone.now()
             contract.save()
             from apps.projects.models import Project
@@ -371,6 +372,7 @@ def release_payment(contract: Contract, client, payment_id: int = None) -> Payme
                 logger.warning("Failed to delete messaging conversation on contract close: %s", me)
         elif not all_milestones.exists():
             contract.is_active = False
+            contract.status = Contract.Status.COMPLETED
             contract.end_date = timezone.now()
             contract.save()
             from apps.projects.models import Project
@@ -709,6 +711,52 @@ def initiate_payment_dispute(
             'status': dispute.status,
             'created_at': dispute.created_at,
         }
+
+
+def initiate_contract_dispute(
+    contract_id: int,
+    disputer: User,
+    reason: str,
+    description: str,
+) -> dict:
+    """
+    Initiate a dispute at contract level by linking to the contract's latest
+    escrowed/disputable payment and marking the contract status DISPUTED.
+    """
+    try:
+        contract = Contract.objects.select_related('bid__project__client', 'bid__freelancer').get(id=contract_id)
+    except Contract.DoesNotExist:
+        raise NotFoundError("Contract not found.")
+
+    if disputer not in [contract.bid.freelancer, contract.bid.project.client]:
+        raise PermissionDeniedError("You are not part of this contract.")
+
+    if not contract.is_active:
+        raise ValidationError("Cannot raise a dispute on a closed or terminated contract.")
+
+    from apps.payments.models.models_dispute import PaymentDispute
+    if PaymentDispute.objects.filter(payment__contract=contract, status__in=[PaymentDispute.Status.OPEN, PaymentDispute.Status.UNDER_REVIEW]).exists():
+        raise ValidationError("An active dispute is already open for this contract.")
+
+    payment = (
+        Payment.objects.filter(contract=contract, status=Payment.Status.ESCROWED)
+        .order_by('-created_at')
+        .first()
+        or Payment.objects.filter(contract=contract).exclude(status=Payment.Status.REFUNDED).order_by('-created_at').first()
+    )
+    if not payment:
+        raise ValidationError("At least one funded payment is required on this contract before raising a payment dispute.")
+
+    with transaction.atomic():
+        res = initiate_payment_dispute(
+            payment_id=payment.id,
+            disputer=disputer,
+            reason=(reason or "OTHER").strip()[:200],
+            description=(description or "").strip(),
+        )
+        contract.status = Contract.Status.DISPUTED
+        contract.save(update_fields=['status'])
+        return res
 
 
 def withdraw_funds(user, amount) -> "WithdrawalRequest":
