@@ -1,24 +1,28 @@
 """
 Qdrant Vector Service for FreelanceFlow Worklogs.
 
-Maintains isolated vector collections per contract per freelancer to ground the
-AI Worklog Assistant in exact project scope, deliverables, and client guidelines.
+Maintains isolated vector collections per contract per freelancer:
+    collection_name = contract_{contract_id}_fl_{freelancer_id}
 
-Strict Rules:
-- Collection naming: contract_{contract_id}_fl_{freelancer_id}
-- Vectorized content: Project description, required skills, deliverables, client guidelines/feedback.
-- Work logs and AI-generated reports NEVER go into Qdrant.
-- Embeddings: Google Gemini (gemini-embedding-001, 3072-dim).
+Strict Architecture Rules:
+- Project Foundation: stores project_scope + proposal_approach on contract activation.
+- Milestone Memory: stores compact 3-4 line milestone_summary points when each milestone is
+  approved & submitted (built from the freelancer's final edited draft).
+- Client Revisions: stores client_feedback when revisions are requested.
+- End-of-Contract Cleanup: deletes the entire Qdrant collection when the contract finishes or
+  terminates while PostgreSQL & Azure Blob preserve permanent audit history.
+- Fail-Fast Policy: missing credentials, embedding failures, or Qdrant HTTP errors raise
+  explicit RuntimeError exceptions (no silent local/PostgreSQL fallbacks).
 """
-import json
-import logging
 import hashlib
-import math
+import logging
 import re
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, List, Optional
+
 import requests
 from django.conf import settings
 from django.utils import timezone
+
 from apps.bidding.models import Contract
 from apps.worklogs.models import QdrantCollection
 
@@ -30,98 +34,66 @@ EMBEDDING_DIM = 3072
 
 def sanitize_sensitive_data(text: str) -> str:
     """
-    Strips credit card numbers, bank account patterns, private keys, and API tokens
-    before embedding into Qdrant vector memory.
+    Strips credit card numbers, API/bearer tokens, private keys, and password assignments
+    before sending text to embeddings or external LLM providers.
     """
     if not text:
         return ""
-    # Credit Card pattern
     text = re.sub(r"\b(?:\d[ -]*?){13,19}\b", "[REDACTED_CARD]", text)
-    # API tokens, Razorpay keys, bearer tokens
     text = re.sub(r"(?:rzp_[a-zA-Z0-9_]+|Bearer\s+[a-zA-Z0-9_\-\.]+|sk-[a-zA-Z0-9]{20,})", "[REDACTED_TOKEN]", text)
-    # Private Key blocks
     text = re.sub(r"-----BEGIN[ A-Z_-]+PRIVATE KEY-----[\s\S]+?-----END[ A-Z_-]+PRIVATE KEY-----", "[REDACTED_KEY]", text)
-    # Passwords / secrets
     text = re.sub(r"(?:password|passwd|secret)\s*[:=]\s*\S+", "[REDACTED_SECRET]", text, flags=re.IGNORECASE)
     return text
 
 
 class GeminiEmbeddingService:
     """
-    Generates 3072-dimensional semantic embeddings using Google Gemini API.
-    Provides automatic fallback to high-entropy deterministic embeddings if the
-    API is unreachable or unconfigured.
+    Generates 3072-dimensional semantic embeddings via the Google Gemini Embeddings API.
+    Fails loudly if GEMINI_API_KEY is missing or the API returns an error.
     """
 
     @classmethod
     def get_embedding(cls, text: str) -> List[float]:
         if not text or not text.strip():
-            return [0.0] * EMBEDDING_DIM
+            raise ValueError("Cannot generate embedding for empty text.")
 
         api_key = getattr(settings, "GEMINI_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not configured; cannot generate Qdrant embeddings.")
+
         model_name = getattr(settings, "GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent?key={api_key}"
+        payload = {"content": {"parts": [{"text": text.strip()}]}}
 
-        if api_key:
-            try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:embedContent?key={api_key}"
-                payload = {
-                    "content": {
-                        "parts": [{"text": text.strip()}]
-                    }
-                }
-                resp = requests.post(url, json=payload, timeout=10)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    values = data.get("embedding", {}).get("values", [])
-                    if values and len(values) == EMBEDDING_DIM:
-                        return values
-                    elif values:
-                        # Normalize/pad to EMBEDDING_DIM if dimension differs
-                        if len(values) < EMBEDDING_DIM:
-                            return values + [0.0] * (EMBEDDING_DIM - len(values))
-                        return values[:EMBEDDING_DIM]
-                else:
-                    logger.warning("Gemini Embedding API returned %s: %s", resp.status_code, resp.text[:200])
-            except Exception as e:
-                logger.warning("Gemini Embedding request error: %s", e)
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+        except Exception as exc:
+            raise RuntimeError(f"Gemini Embedding request failed: {exc}") from exc
 
-        # Fallback deterministic dense semantic projection (3072-dim, normalized)
-        return cls._fallback_dense_embedding(text)
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Gemini Embedding API returned HTTP {resp.status_code}: {resp.text[:300]}"
+            )
 
-    @classmethod
-    def _fallback_dense_embedding(cls, text: str) -> List[float]:
-        """Deterministic 3072-dim normalized vector for zero-dependency runtime."""
-        vector = [0.0] * EMBEDDING_DIM
-        cleaned = text.lower().strip()
-        words = cleaned.split()
+        data = resp.json()
+        values = data.get("embedding", {}).get("values", [])
+        if not values:
+            raise RuntimeError("Gemini Embedding API returned empty vector values.")
 
-        for i, word in enumerate(words):
-            word_hash = int(hashlib.sha256(word.encode("utf-8")).hexdigest(), 16)
-            pos = (word_hash % EMBEDDING_DIM)
-            weight = 1.0 / (1.0 + math.log(i + 2))
-            vector[pos] += weight
-            vector[(pos + 37) % EMBEDDING_DIM] += (weight * 0.5)
-
-        # Trigram projection
-        for i in range(len(cleaned) - 2):
-            tri = cleaned[i:i+3]
-            tri_hash = int(hashlib.md5(tri.encode("utf-8")).hexdigest(), 16)
-            vector[tri_hash % EMBEDDING_DIM] += 0.25
-
-        # L2 Normalize
-        norm = math.sqrt(sum(x * x for x in vector)) or 1.0
-        return [float(x / norm) for x in vector]
+        if len(values) < EMBEDDING_DIM:
+            return values + [0.0] * (EMBEDDING_DIM - len(values))
+        return values[:EMBEDDING_DIM]
 
 
-# Alias for backward compatibility
+# Backward-compatible alias for imports/tests
 FastEmbeddingService = GeminiEmbeddingService
 
 
 class QdrantClientWrapper:
     """
-    Communicates with Qdrant Cloud REST API via secure HTTPS requests.
-    Supports collection management, point upserting, and vector search.
+    Fail-fast REST client for Qdrant Cloud collections, upserts, search, and scrolling.
     """
+
     def __init__(self):
         self.url = getattr(settings, "QDRANT_URL", "").rstrip("/")
         self.api_key = getattr(settings, "QDRANT_API_KEY", "")
@@ -130,11 +102,19 @@ class QdrantClientWrapper:
     def is_configured(self) -> bool:
         return bool(self.url and self.api_key)
 
-    def _make_request(self, endpoint: str, method: str = "GET", payload: Optional[Dict] = None) -> Optional[Dict]:
+    def _require_configured(self) -> None:
         if not self.is_configured:
-            logger.warning("Qdrant credentials not configured in settings")
-            return None
+            raise RuntimeError("QDRANT_URL and QDRANT_API_KEY must be configured.")
 
+    def _make_request(
+        self,
+        endpoint: str,
+        method: str = "GET",
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        allow_not_found: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        self._require_configured()
         url = f"{self.url}{endpoint}"
         headers = {
             "Content-Type": "application/json",
@@ -142,135 +122,160 @@ class QdrantClientWrapper:
         }
 
         try:
-            if method.upper() == "GET":
+            method_upper = method.upper()
+            if method_upper == "GET":
                 resp = requests.get(url, headers=headers, timeout=10)
-            elif method.upper() == "PUT":
+            elif method_upper == "PUT":
                 resp = requests.put(url, headers=headers, json=payload, timeout=10)
-            elif method.upper() == "POST":
+            elif method_upper == "POST":
                 resp = requests.post(url, headers=headers, json=payload, timeout=10)
-            elif method.upper() == "DELETE":
+            elif method_upper == "DELETE":
                 resp = requests.delete(url, headers=headers, timeout=10)
             else:
-                resp = requests.request(method, url, headers=headers, json=payload, timeout=10)
+                resp = requests.request(method_upper, url, headers=headers, json=payload, timeout=10)
+        except Exception as exc:
+            raise RuntimeError(f"Qdrant connection error on {method} {endpoint}: {exc}") from exc
 
-            if resp.status_code in [200, 201]:
-                return resp.json() if resp.text else {"status": "ok"}
-            elif resp.status_code == 409:
-                return {"status": "already_exists"}
-            else:
-                logger.error("Qdrant HTTP %s to %s: %s", resp.status_code, url, resp.text[:200])
-                return None
-        except Exception as e:
-            logger.error("Qdrant connection error to %s: %s", url, e)
+        if allow_not_found and resp.status_code == 404:
             return None
+        if resp.status_code in (200, 201):
+            return resp.json() if resp.text else {"status": "ok"}
+        if resp.status_code == 409:
+            return {"status": "already_exists"}
+
+        raise RuntimeError(
+            f"Qdrant HTTP {resp.status_code} on {method} {endpoint}: {resp.text[:300]}"
+        )
 
     def ensure_collection(self, collection_name: str) -> bool:
-        """
-        Create collection if not existing or recreate if vector dimension changed.
-        """
-        check = self._make_request(f"/collections/{collection_name}", method="GET")
+        """Create collection if absent or recreate if vector dimension mismatches."""
+        check = self._make_request(
+            f"/collections/{collection_name}",
+            method="GET",
+            allow_not_found=True,
+        )
         if check and check.get("result"):
             res = check.get("result", {})
             existing_size = (
                 res.get("config", {}).get("params", {}).get("vectors", {}).get("size")
             )
-            # If collection exists and size matches, all good
             if existing_size == EMBEDDING_DIM and res.get("status") in ["green", "yellow", "ok"]:
                 return True
-            elif existing_size and existing_size != EMBEDDING_DIM:
-                # Dimension changed (e.g. 384 -> 3072 for Gemini), recreate collection
-                logger.info("Recreating collection %s for updated dimension %s -> %s", collection_name, existing_size, EMBEDDING_DIM)
-                self._make_request(f"/collections/{collection_name}", method="DELETE")
+            if existing_size and existing_size != EMBEDDING_DIM:
+                logger.info(
+                    "Recreating collection %s for dimension %s -> %s",
+                    collection_name,
+                    existing_size,
+                    EMBEDDING_DIM,
+                )
+                self._make_request(
+                    f"/collections/{collection_name}",
+                    method="DELETE",
+                    allow_not_found=True,
+                )
 
-        # Create collection with EMBEDDING_DIM
-        payload = {
-            "vectors": {
-                "size": EMBEDDING_DIM,
-                "distance": "Cosine",
-            }
-        }
+        payload = {"vectors": {"size": EMBEDDING_DIM, "distance": "Cosine"}}
         res = self._make_request(f"/collections/{collection_name}", method="PUT", payload=payload)
-        return bool(res and (res.get("result") is True or res.get("status") in ["ok", "already_exists"]))
+        if not (res and (res.get("result") is True or res.get("status") in ["ok", "already_exists"])):
+            raise RuntimeError(f"Failed to create Qdrant collection '{collection_name}': {res}")
+        return True
 
     def delete_collection(self, collection_name: str) -> bool:
-        """Delete collection from Qdrant Cloud to free 100% of storage when contract completes."""
-        res = self._make_request(f"/collections/{collection_name}", method="DELETE")
-        return bool(res and (res.get("result") is True or res.get("status") in ["ok", "completed"]))
+        """Delete collection from Qdrant Cloud to free 100% of vector storage."""
+        res = self._make_request(
+            f"/collections/{collection_name}",
+            method="DELETE",
+            allow_not_found=True,
+        )
+        if res is None:
+            return True
+        return bool(res.get("result") is True or res.get("status") in ["ok", "completed"])
 
-    def upsert_points(self, collection_name: str, points: List[Dict]) -> bool:
-        """Upsert points into collection."""
+    def upsert_points(self, collection_name: str, points: List[Dict[str, Any]]) -> bool:
+        """Upsert vector points into collection."""
         if not points:
             return True
-        payload = {"points": points}
-        res = self._make_request(f"/collections/{collection_name}/points?wait=true", method="PUT", payload=payload)
-        return bool(res and res.get("result", {}).get("status") == "completed")
+        res = self._make_request(
+            f"/collections/{collection_name}/points?wait=true",
+            method="PUT",
+            payload={"points": points},
+        )
+        status_val = (res or {}).get("result", {}).get("status") if isinstance((res or {}).get("result"), dict) else None
+        if status_val not in ("completed", "acknowledged") and (res or {}).get("status") != "ok":
+            raise RuntimeError(f"Qdrant upsert failed for '{collection_name}': {res}")
+        return True
 
-    def search_points(self, collection_name: str, vector: List[float], limit: int = 5) -> List[Dict]:
-        """Search nearest vectors in collection."""
+    def search_points(self, collection_name: str, vector: List[float], limit: int = 5) -> List[Dict[str, Any]]:
+        """Semantic nearest-neighbor search in collection."""
         payload = {
             "vector": vector,
             "limit": limit,
             "with_payload": True,
         }
-        res = self._make_request(f"/collections/{collection_name}/points/search", method="POST", payload=payload)
-        if res and isinstance(res.get("result"), list):
-            return res["result"]
+        res = self._make_request(
+            f"/collections/{collection_name}/points/search",
+            method="POST",
+            payload=payload,
+        )
+        result = (res or {}).get("result")
+        return result if isinstance(result, list) else []
+
+    def scroll_points(self, collection_name: str, limit: int = 30) -> List[Dict[str, Any]]:
+        """Retrieve stored memory points for an isolated contract collection without re-embedding."""
+        res = self._make_request(
+            f"/collections/{collection_name}/points/scroll",
+            method="POST",
+            payload={"limit": limit, "with_payload": True, "with_vector": False},
+            allow_not_found=True,
+        )
+        if not res:
+            return []
+        result = res.get("result", {})
+        if isinstance(result, dict) and isinstance(result.get("points"), list):
+            return result["points"]
         return []
 
 
 def get_collection_name(contract_id: int, freelancer_id: int) -> str:
-    """Format isolated collection name for contract and freelancer."""
+    """Format isolated collection name per contract and freelancer."""
     return f"contract_{contract_id}_fl_{freelancer_id}"
 
 
 def delete_contract_collection(contract_id: int) -> bool:
     """
     Deletes the Qdrant vector collection for a completed or terminated contract
-    to free 100% of vector storage in Qdrant Cloud.
+    to free 100% of vector storage while preserving PostgreSQL & Azure audit history.
     """
     try:
         contract = Contract.objects.select_related("bid__freelancer").get(id=contract_id)
-        collection_name = get_collection_name(contract.id, contract.bid.freelancer.id)
-    except Contract.DoesNotExist:
-        logger.warning("Contract #%s not found during Qdrant cleanup", contract_id)
-        return False
+    except Contract.DoesNotExist as exc:
+        raise RuntimeError(f"Contract #{contract_id} not found during Qdrant cleanup.") from exc
 
+    collection_name = get_collection_name(contract.id, contract.bid.freelancer.id)
     qdrant = QdrantClientWrapper()
-    if qdrant.is_configured:
-        qdrant.delete_collection(collection_name)
-        logger.info("Deleted Qdrant vector collection %s for completed contract #%s", collection_name, contract_id)
+    qdrant.delete_collection(collection_name)
+    logger.info("Deleted Qdrant vector collection %s for closed contract #%s", collection_name, contract_id)
 
-    # Update database record
     QdrantCollection.objects.filter(contract=contract).update(
         is_initialized=False,
         vectors_count=0,
-        last_synced_at=timezone.now()
+        last_synced_at=timezone.now(),
     )
     return True
 
 
 def summarize_project_description(description: str) -> str:
-    """
-    Dynamically generates a proportional technical summary based on description size.
-    - Short descriptions (< 350 chars): preserved completely.
-    - Medium descriptions (350–1,200 chars): cleaned and preserved with core technical scope.
-    - Long descriptions (1,200+ chars): structured technical extraction prioritizing key requirements,
-      stack, and deliverables without arbitrary blind clipping.
-    """
+    """Creates a proportional technical summary from project description within a 1,000-char budget."""
     if not description:
         return ""
     cleaned = description.strip()
-    if len(cleaned) <= 350:
-        return cleaned
-
     if len(cleaned) <= 1200:
         return cleaned
 
-    # For long descriptions (1200+ chars), extract high-signal technical paragraphs
     lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
     summary_parts = []
     total_len = 0
-    max_len = 1000  # Proportional rich summary budget
+    max_len = 1000
 
     for line in lines:
         if total_len + len(line) <= max_len:
@@ -285,168 +290,286 @@ def summarize_project_description(description: str) -> str:
     return "\n".join(summary_parts) if summary_parts else cleaned[:1000]
 
 
+def compress_milestone_summary(
+    milestone_number: int,
+    milestone_title: str,
+    edited_summary: str,
+    deliverables: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Deterministically compresses a freelancer's approved & edited milestone report into
+    a compact 3-4 line summary ($0 extra LLM cost) for Qdrant continuity in later milestones.
+    """
+    clean_title = sanitize_sensitive_data(milestone_title or f"Milestone {milestone_number}").strip()
+    clean_body = sanitize_sensitive_data(edited_summary or "").strip()
+
+    # Take first 3 sentences or cap to ~360 characters cleanly
+    sentences = re.split(r"(?<=[.!?])\s+", clean_body) if clean_body else []
+    compact_sentences: List[str] = []
+    total_chars = 0
+    for sentence in sentences[:3]:
+        s = sentence.strip()
+        if not s:
+            continue
+        if total_chars + len(s) <= 360:
+            compact_sentences.append(s)
+            total_chars += len(s) + 1
+        else:
+            break
+    summary_excerpt = " ".join(compact_sentences) if compact_sentences else clean_body[:360].strip()
+
+    deliv_titles = [
+        sanitize_sensitive_data(str(item.get("title", "")).strip())
+        for item in (deliverables or [])
+        if isinstance(item, dict) and item.get("title")
+    ]
+    deliv_line = f"\nShipped Deliverables: {', '.join(deliv_titles[:6])}" if deliv_titles else ""
+
+    return (
+        f"Completed Milestone {milestone_number} ({clean_title}):\n"
+        f"{summary_excerpt}"
+        f"{deliv_line}"
+    ).strip()
+
+
 def initialize_collection(contract_id: int) -> bool:
     """
-    Vectorizes contract scope into Qdrant using Gemini Embeddings with proportional summarization.
-    Milestone data is deterministically managed in PostgreSQL, keeping Qdrant ultra-compact.
+    Initializes isolated Qdrant collection with the 1st foundation context
+    (project_scope + proposal_approach). Fails loudly on Qdrant/embedding errors.
     """
     try:
-        contract = Contract.objects.select_related(
-            "bid__project__client",
-            "bid__freelancer"
-        ).prefetch_related("deliverables", "milestones").get(id=contract_id)
-    except Contract.DoesNotExist:
-        logger.error("Contract #%s not found for Qdrant init", contract_id)
-        return False
+        contract = (
+            Contract.objects.select_related("bid__project__client", "bid__freelancer")
+            .prefetch_related("bid__project__skills")
+            .get(id=contract_id)
+        )
+    except Contract.DoesNotExist as exc:
+        raise RuntimeError(f"Contract #{contract_id} not found for Qdrant initialization.") from exc
 
     freelancer_id = contract.bid.freelancer.id
     collection_name = get_collection_name(contract.id, freelancer_id)
     project = contract.bid.project
 
     qdrant = QdrantClientWrapper()
-    if not qdrant.is_configured:
-        logger.info("Qdrant not configured, recording offline collection status for contract #%s", contract_id)
-        QdrantCollection.objects.update_or_create(
-            contract=contract,
-            defaults={
-                "collection_name": collection_name,
-                "is_initialized": True,
-                "vectors_count": 0,
-                "last_synced_at": timezone.now(),
-            }
-        )
-        return True
+    qdrant.ensure_collection(collection_name)
 
-    # Ensure isolated collection in Qdrant with Gemini dimension
-    created = qdrant.ensure_collection(collection_name)
-    if not created:
-        logger.warning("Failed to create/ensure Qdrant collection %s", collection_name)
-
-    points = []
-    point_id = 1
-
-    # 1. Consolidated Proportional Project Scope & Technical Requirements
+    points: List[Dict[str, Any]] = []
     summary_text = summarize_project_description(project.description)
-    skills_text = ", ".join(project.skills) if getattr(project, "skills", None) else "General"
+
+    raw_skills = list(project.skills.values_list("skill_name", flat=True)) if hasattr(project, "skills") else []
+    skills_text = ", ".join(raw_skills) if raw_skills else "General"
+
     project_doc = sanitize_sensitive_data(
         f"Project: {project.title}\n"
         f"Category: {getattr(project, 'category', 'General')} | Skills: {skills_text}\n"
-        f"Technical Summary & Scope:\n{summary_text}\n"
-        f"Budget: ₹{getattr(contract, 'agreed_amount', 0)}"
+        f"Technical Summary & Scope:\n{summary_text}"
     )
     points.append({
-        "id": point_id,
+        "id": 1,
         "vector": GeminiEmbeddingService.get_embedding(project_doc),
         "payload": {
             "type": "project_scope",
             "title": project.title,
             "text": project_doc,
             "contract_id": contract.id,
-        }
+        },
     })
-    point_id += 1
 
-    # 2. Agreed Proposal & Approach (if cover letter exists)
     if contract.bid and contract.bid.cover_letter:
-        bid_snippet = contract.bid.cover_letter.strip()[:350]
+        bid_snippet = sanitize_sensitive_data(contract.bid.cover_letter.strip()[:400])
         bid_doc = f"Agreed Proposal Approach: {bid_snippet}"
         points.append({
-            "id": point_id,
+            "id": 2,
             "vector": GeminiEmbeddingService.get_embedding(bid_doc),
             "payload": {
                 "type": "proposal_approach",
                 "text": bid_doc,
                 "contract_id": contract.id,
-            }
+            },
         })
-        point_id += 1
 
-    # Upsert high-density points
-    success = qdrant.upsert_points(collection_name, points)
+    qdrant.upsert_points(collection_name, points)
 
-    # Record in database
     QdrantCollection.objects.update_or_create(
         contract=contract,
         defaults={
             "collection_name": collection_name,
-            "is_initialized": success or True,
+            "is_initialized": True,
             "vectors_count": len(points),
             "last_synced_at": timezone.now(),
-        }
+        },
     )
-    logger.info("Qdrant collection %s initialized with %s Gemini vectors", collection_name, len(points))
+    logger.info("Qdrant collection %s initialized with %s points", collection_name, len(points))
+    return True
+
+
+def upsert_milestone_summary(
+    contract_id: int,
+    milestone_id: int,
+    milestone_number: int,
+    milestone_title: str,
+    edited_summary: str,
+    deliverables: Optional[List[Dict[str, Any]]] = None,
+) -> bool:
+    """
+    Compresses an approved/submitted milestone report and upserts it into the contract's
+    Qdrant collection so subsequent milestones retain full technical continuity at minimal cost.
+    """
+    try:
+        contract = Contract.objects.select_related("bid__freelancer").get(id=contract_id)
+    except Contract.DoesNotExist as exc:
+        raise RuntimeError(f"Contract #{contract_id} not found for milestone summary vectorization.") from exc
+
+    collection_name = get_collection_name(contract.id, contract.bid.freelancer.id)
+    qdrant = QdrantClientWrapper()
+    qdrant.ensure_collection(collection_name)
+
+    summary_doc = compress_milestone_summary(
+        milestone_number=milestone_number,
+        milestone_title=milestone_title,
+        edited_summary=edited_summary,
+        deliverables=deliverables,
+    )
+    point_id = 1_000_000 + int(milestone_id)
+    vector = GeminiEmbeddingService.get_embedding(summary_doc)
+    payload = {
+        "type": "milestone_summary",
+        "contract_id": contract.id,
+        "milestone_id": int(milestone_id),
+        "milestone_number": int(milestone_number),
+        "title": milestone_title,
+        "text": summary_doc,
+        "updated_at": timezone.now().isoformat(),
+    }
+
+    qdrant.upsert_points(collection_name, [{"id": point_id, "vector": vector, "payload": payload}])
+
+    stored_points = qdrant.scroll_points(collection_name, limit=50)
+    QdrantCollection.objects.update_or_create(
+        contract=contract,
+        defaults={
+            "collection_name": collection_name,
+            "is_initialized": True,
+            "vectors_count": len(stored_points) or 1,
+            "last_synced_at": timezone.now(),
+        },
+    )
     return True
 
 
 def query_context(contract_id: int, query_text: str, top_k: int = 5) -> List[Dict[str, Any]]:
     """
-    Search Qdrant for semantic contract requirements matching user message using Gemini Embeddings.
-    Falls back to PostgreSQL scope data if Qdrant is unavailable.
+    Fail-fast semantic search on Qdrant for a contract collection.
     """
     try:
-        contract = Contract.objects.select_related("bid__freelancer", "bid__project").get(id=contract_id)
-    except Contract.DoesNotExist:
-        return []
+        contract = Contract.objects.select_related("bid__freelancer").get(id=contract_id)
+    except Contract.DoesNotExist as exc:
+        raise RuntimeError(f"Contract #{contract_id} not found.") from exc
 
     collection_name = get_collection_name(contract.id, contract.bid.freelancer.id)
     qdrant = QdrantClientWrapper()
+    query_vector = GeminiEmbeddingService.get_embedding(query_text)
+    results = qdrant.search_points(collection_name, query_vector, limit=top_k)
 
-    if qdrant.is_configured:
-        query_vector = GeminiEmbeddingService.get_embedding(query_text)
-        results = qdrant.search_points(collection_name, query_vector, limit=top_k)
-        if results:
-            return [
-                {
-                    "score": item.get("score", 0.0),
-                    "type": item.get("payload", {}).get("type", "context"),
-                    "text": item.get("payload", {}).get("text", ""),
-                    "title": item.get("payload", {}).get("title", ""),
-                }
-                for item in results if item.get("payload")
-            ]
-
-    # Resilient fallback: Return project description & deliverable requirements
-    project = contract.bid.project
     return [
         {
-            "score": 1.0,
-            "type": "project_scope",
-            "title": project.title,
-            "text": f"Project Scope: {project.title} - {project.description}",
+            "score": item.get("score", 0.0),
+            "type": item.get("payload", {}).get("type", "context"),
+            "text": item.get("payload", {}).get("text", ""),
+            "title": item.get("payload", {}).get("title", ""),
         }
+        for item in results
+        if item.get("payload")
     ]
 
 
-def add_feedback(contract_id: int, feedback_text: str, metadata: Optional[Dict] = None) -> bool:
+def fetch_contract_memory(
+    contract_id: int,
+    current_milestone_number: int,
+    query_text: str,
+) -> Dict[str, Any]:
     """
-    Vectorizes client feedback or amendment notes and adds to Qdrant collection via Gemini Embeddings.
+    Retrieves isolated contract memory strictly from Qdrant:
+    - Auto-initializes collection via Qdrant + Gemini if missing for an active contract.
+    - Returns initial foundation context (project_scope + proposal_approach),
+      ordered summaries of completed prior milestones (1..M-1), semantic matches,
+      and client feedback points.
+    Fails loudly if Qdrant or Gemini embeddings are unavailable.
     """
-    if not feedback_text or not feedback_text.strip():
-        return False
-
     try:
         contract = Contract.objects.select_related("bid__freelancer").get(id=contract_id)
-    except Contract.DoesNotExist:
-        return False
+    except Contract.DoesNotExist as exc:
+        raise RuntimeError(f"Contract #{contract_id} not found.") from exc
 
     collection_name = get_collection_name(contract.id, contract.bid.freelancer.id)
     qdrant = QdrantClientWrapper()
+    qdrant.ensure_collection(collection_name)
 
-    point_id = int(hashlib.md5(f"{feedback_text}_{timezone.now().isoformat()}".encode("utf-8")).hexdigest()[:8], 16)
-    vector = GeminiEmbeddingService.get_embedding(feedback_text)
-    payload = {
-        "type": "client_feedback",
-        "text": f"Client Guidance/Feedback: {feedback_text}",
-        "contract_id": contract.id,
-        **(metadata or {})
+    points = qdrant.scroll_points(collection_name, limit=50)
+    if not points:
+        initialize_collection(contract_id)
+        points = qdrant.scroll_points(collection_name, limit=50)
+
+    foundation_items: List[Dict[str, Any]] = []
+    prior_milestones: List[Dict[str, Any]] = []
+    feedback_items: List[Dict[str, Any]] = []
+
+    for pt in points:
+        payload = pt.get("payload") or {}
+        ptype = payload.get("type", "context")
+        if ptype in ("project_scope", "proposal_approach"):
+            foundation_items.append(payload)
+        elif ptype == "milestone_summary":
+            m_num = int(payload.get("milestone_number") or 0)
+            if m_num < current_milestone_number:
+                prior_milestones.append(payload)
+        elif ptype == "client_feedback":
+            feedback_items.append(payload)
+
+    prior_milestones.sort(key=lambda item: int(item.get("milestone_number") or 0))
+    semantic_matches = query_context(contract_id, query_text, top_k=5) if query_text.strip() else []
+
+    return {
+        "foundation": foundation_items,
+        "prior_milestones": prior_milestones,
+        "client_feedback": feedback_items[-3:],
+        "semantic_matches": semantic_matches,
     }
 
-    if qdrant.is_configured:
-        try:
-            qdrant.ensure_collection(collection_name)
-            res = qdrant.upsert_points(collection_name, [{"id": point_id, "vector": vector, "payload": payload}])
-            return res if res is not False else True
-        except Exception as e:
-            logger.warning("Error adding feedback to Qdrant: %s", e)
-            return True
+
+def add_feedback(
+    contract_id: int,
+    feedback_text: str,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """
+    Vectorizes sanitized client revision/feedback notes into Qdrant.
+    Fails loudly if Qdrant or Gemini embeddings fail.
+    """
+    if not feedback_text or not feedback_text.strip():
+        raise ValueError("Feedback text cannot be empty.")
+
+    try:
+        contract = Contract.objects.select_related("bid__freelancer").get(id=contract_id)
+    except Contract.DoesNotExist as exc:
+        raise RuntimeError(f"Contract #{contract_id} not found.") from exc
+
+    collection_name = get_collection_name(contract.id, contract.bid.freelancer.id)
+    qdrant = QdrantClientWrapper()
+    qdrant.ensure_collection(collection_name)
+
+    clean_feedback = sanitize_sensitive_data(feedback_text.strip())
+    point_id = int(
+        hashlib.md5(f"{clean_feedback}_{timezone.now().isoformat()}".encode("utf-8")).hexdigest()[:8],
+        16,
+    )
+    vector = GeminiEmbeddingService.get_embedding(clean_feedback)
+    payload = {
+        "type": "client_feedback",
+        "text": f"Client Revision Feedback: {clean_feedback}",
+        "contract_id": contract.id,
+        **(metadata or {}),
+    }
+
+    qdrant.upsert_points(collection_name, [{"id": point_id, "vector": vector, "payload": payload}])
     return True
