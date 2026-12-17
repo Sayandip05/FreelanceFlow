@@ -9,8 +9,6 @@ from .services import (
     approve_deliverable,
     reject_deliverable,
     update_deliverable_draft,
-    process_ai_chat_message,
-    generate_deliverable_from_chat,
 )
 from .services_timeoff import (
     request_timeoff,
@@ -28,5 +26,10 @@ from .qdrant_service import (
     query_context,
     add_feedback,
     get_collection_name,
+    upsert_milestone_summary,
+    delete_contract_collection,
 )
-from .ai_service import run_ai_worklog_agent
+from .ai_service import (
+    generate_milestone_worklog_draft,
+    compile_and_submit_milestone_draft,
+)

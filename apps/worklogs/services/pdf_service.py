@@ -29,46 +29,37 @@ from apps.worklogs.models import WeeklyReport, DeliveryProof, WorkLog, Deliverab
 def upload_to_azure_blob(pdf_bytes: bytes, blob_name: str) -> str:
     """
     Upload PDF bytes to Azure Blob Storage and return a SAS URL (7-day expiry).
-
-    Falls back to a placeholder URL in local development when
-    AZURE_STORAGE_CONNECTION_STRING is not configured.
-
-    Args:
-        pdf_bytes:  Raw PDF content
-        blob_name:  Blob path within the container (e.g. "reports/42/report_2026-07-28.pdf")
-
-    Returns:
-        Publicly-accessible SAS URL valid for 7 days.
+    Fails loudly with RuntimeError if Azure credentials are missing or the upload fails.
     """
+    import logging
+    from azure.storage.blob import (
+        BlobServiceClient,
+        ContentSettings,
+        generate_blob_sas,
+        BlobSasPermissions,
+    )
+    from datetime import datetime, timedelta, timezone
+
+    logger = logging.getLogger(__name__)
     connection_string = getattr(settings, "AZURE_STORAGE_CONNECTION_STRING", None)
     container_name = getattr(settings, "AZURE_CONTAINER_NAME", "media")
 
     if not connection_string:
-        # Local dev fallback — no Azure credentials needed
-        return f"https://placeholder-azure-blob-url/{blob_name}"
+        raise RuntimeError(
+            "AZURE_STORAGE_CONNECTION_STRING is not configured; cannot upload PDF to Azure Blob Storage."
+        )
 
     try:
-        from azure.storage.blob import (
-            BlobServiceClient,
-            ContentSettings,
-            generate_blob_sas,
-            BlobSasPermissions,
-        )
-        from datetime import datetime, timedelta, timezone
-
-        # Connect to storage account
         blob_service_client = BlobServiceClient.from_connection_string(connection_string)
         container_client = blob_service_client.get_container_client(container_name)
         blob_client = container_client.get_blob_client(blob_name)
 
-        # Upload PDF (overwrite existing blob with same name)
         blob_client.upload_blob(
             BytesIO(pdf_bytes),
             overwrite=True,
             content_settings=ContentSettings(content_type="application/pdf"),
         )
 
-        # Generate SAS URL valid for 7 days
         expiry = datetime.now(timezone.utc) + timedelta(days=7)
         account_name = blob_service_client.account_name
         account_key = blob_service_client.credential.account_key
@@ -86,13 +77,9 @@ def upload_to_azure_blob(pdf_bytes: bytes, blob_name: str) -> str:
             f"https://{account_name}.blob.core.windows.net"
             f"/{container_name}/{blob_name}?{sas_token}"
         )
-
     except Exception as exc:
-        # Never crash a Celery task over a storage issue — log and fall back
-        import logging
-        logger = logging.getLogger(__name__)
         logger.error("Azure Blob upload failed for %s: %s", blob_name, exc, exc_info=True)
-        return f"https://placeholder-azure-blob-url/{blob_name}"
+        raise RuntimeError(f"Azure Blob upload failed for '{blob_name}': {exc}") from exc
 
 
 def delete_from_azure_blob(blob_name_or_url: str) -> bool:
@@ -402,9 +389,8 @@ def generate_weekly_report_pdf(report_id: int) -> str:
             pdf_bytes = bytes(pdf.output())
         except Exception as e_fallback:
             import logging
-            logging.getLogger(__name__).exception("fpdf2 fallback generation failed: %s", e_fallback)
-            pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 595 842]>>endobj\nxref\n0 4\n0000000000 65535 f\n0000000009 00000 n\n0000000056 00000 n\n0000000111 00000 n\ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n178\n%%EOF"
-
+            logging.getLogger(__name__).exception("fpdf2 generation failed: %s", e_fallback)
+            raise RuntimeError(f"Weekly report PDF generation failed: {e_fallback}") from e_fallback
 
     # Upload to Azure Blob Storage
     blob_name = (
@@ -615,9 +601,8 @@ def generate_delivery_proof_pdf(proof_id: int) -> str:
             pdf_bytes = bytes(pdf.output())
         except Exception as e_fallback:
             import logging
-            logging.getLogger(__name__).exception("fpdf2 fallback generation failed: %s", e_fallback)
-            pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/MediaBox[0 0 595 842]>>endobj\nxref\n0 4\n0000000000 65535 f\n0000000009 00000 n\n0000000056 00000 n\n0000000111 00000 n\ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n178\n%%EOF"
-
+            logging.getLogger(__name__).exception("fpdf2 generation failed: %s", e_fallback)
+            raise RuntimeError(f"Delivery proof PDF generation failed: {e_fallback}") from e_fallback
 
     # Upload to Azure Blob Storage
     blob_name = f"proofs/{proof.contract.id}/delivery_proof.pdf"
