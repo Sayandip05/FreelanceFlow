@@ -17,6 +17,7 @@ from apps.bidding.services import (
     reject_bid,
     withdraw_bid,
     propose_milestone_schedule,
+    request_contract_termination,
 )
 from apps.bidding.selectors import (
     get_bid_by_id,
@@ -288,6 +289,36 @@ class ContractViewSet(viewsets.ModelViewSet):
                     "contract": ContractSerializer(contract).data,
                 },
                 status=status.HTTP_200_OK,
+            )
+        except ValidationError as e:
+            return Response(
+                {"error": e.message, "code": e.code, "field": e.field},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    @action(detail=True, methods=['post'])
+    def terminate(self, request, pk=None):
+        """Request early contract termination (client or freelancer participant)."""
+        reason = request.data.get("reason") or "CLIENT_REQUEST"
+        explanation = (request.data.get("explanation") or "").strip()
+        if not explanation:
+            return Response(
+                {"error": "Explanation is required to request termination.", "code": "validation_error", "field": "explanation"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            contract = request_contract_termination(
+                contract_id=pk,
+                requester=request.user,
+                reason=reason,
+                explanation=explanation,
+            )
+            return Response(
+                {
+                    "message": "Contract termination request submitted successfully.",
+                    "contract": ContractSerializer(contract).data,
+                },
+                status=status.HTTP_201_CREATED,
             )
         except ValidationError as e:
             return Response(
