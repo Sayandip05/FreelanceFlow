@@ -4,6 +4,7 @@ from django.db.models import Sum, Q
 from rest_framework import status, viewsets, permissions
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from apps.payments.models import Payment
 from apps.payments.serializers import (
     PaymentSerializer,
@@ -18,6 +19,7 @@ from apps.payments.services import (
     release_payment,
     process_razorpay_webhook,
     verify_razorpay_signature,
+    initiate_contract_dispute,
 )
 from apps.payments.selectors import (
     get_payment_by_id,
@@ -277,3 +279,81 @@ def razorpay_webhook(request):
             {"status": "error", "reason": "internal_error"},
             status=status.HTTP_200_OK,
         )
+
+
+class PaymentDisputeView(APIView):
+    """
+    Contract-scoped payment dispute endpoint:
+    - GET  /api/payments/disputes/?contract_id={id} -> list disputes for participant's contract
+    - POST /api/payments/disputes/ -> initiate dispute for {contract_id, reason, description}
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from apps.payments.models.models_dispute import PaymentDispute
+        contract_id = request.query_params.get("contract_id") or request.query_params.get("contract")
+        qs = PaymentDispute.objects.select_related("payment", "disputer").filter(
+            Q(payment__contract__bid__freelancer=request.user)
+            | Q(payment__contract__bid__project__client=request.user)
+        )
+        if contract_id:
+            try:
+                qs = qs.filter(payment__contract_id=int(contract_id))
+            except ValueError:
+                return Response(
+                    {"error": "Invalid contract ID.", "code": "validation_error"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        data = [
+            {
+                "id": d.id,
+                "payment_id": d.payment_id,
+                "contract_id": d.payment.contract_id,
+                "reason": d.reason,
+                "description": d.description,
+                "status": d.status,
+                "disputer_id": d.disputer_id,
+                "created_at": d.created_at,
+            }
+            for d in qs.order_by("-created_at")
+        ]
+        return Response(data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        contract_id = request.data.get("contract_id") or request.data.get("contract")
+        reason = (request.data.get("reason") or "").strip()
+        description = (request.data.get("description") or "").strip()
+
+        if not contract_id:
+            return Response(
+                {"error": "contract_id is required.", "code": "validation_error", "field": "contract_id"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not reason or not description:
+            return Response(
+                {"error": "reason and description are required.", "code": "validation_error"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            contract_id_int = int(contract_id)
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "Invalid contract_id.", "code": "validation_error"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            dispute_res = initiate_contract_dispute(
+                contract_id=contract_id_int,
+                disputer=request.user,
+                reason=reason,
+                description=description,
+            )
+            return Response(dispute_res, status=status.HTTP_201_CREATED)
+        except ValidationError as e:
+            return Response(
+                {"error": e.message, "code": e.code, "field": e.field},
+                status=status.HTTP_400_BAD_REQUEST,
+            )

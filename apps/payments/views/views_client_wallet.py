@@ -1,14 +1,22 @@
 from rest_framework import views, permissions, status
 from rest_framework.response import Response
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import logging
 import uuid
 from django.db import transaction
-from django.conf import settings
-from apps.payments.models import ClientWallet, ClientDeposit, Payment
-from apps.payments.services.services import _get_razorpay_client, confirm_escrow_payment
-from apps.payments.services.services import fund_milestone_from_wallet_service
-from core.exceptions import ValidationError
+from apps.payments.models import (
+    ClientWallet,
+    ClientDeposit,
+    Payment,
+    PaymentMilestone,
+    WithdrawalRequest,
+)
+from apps.payments.services.services import (
+    _get_razorpay_client,
+    fund_milestone_from_wallet_service,
+    is_mock_payment_allowed,
+    verify_razorpay_signature,
+)
 
 logger = logging.getLogger("apps.payments.client_wallet")
 
@@ -81,34 +89,47 @@ class ClientWalletDepositView(views.APIView):
             
         amount = request.data.get("amount")
         milestone_id = request.data.get("auto_fund_milestone_id")
-        
-        if not amount:
+
+        if amount is None or str(amount).strip() == "":
             return Response(
                 {"error": "Deposit amount is required."},
                 status=status.HTTP_400_BAD_REQUEST
             )
-            
+
         try:
             amount_dec = Decimal(str(amount))
-            if amount_dec <= 0:
-                raise ValidationError("Amount must be greater than zero.")
-        except Exception:
+        except (InvalidOperation, ValueError, TypeError):
             return Response(
                 {"error": "Invalid deposit amount format."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Check if credentials are mock/placeholder
-        key_id = getattr(settings, "RAZORPAY_KEY_ID", "")
-        key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", "")
-        is_placeholder = (
-            not key_id or 
-            key_id.startswith("rzp_test_placeholder") or 
-            key_id == "your_razorpay_key_id"
-        )
-        
+        if not amount_dec.is_finite() or amount_dec <= 0:
+            return Response(
+                {"error": "Amount must be greater than zero."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        milestone = None
+        if milestone_id is not None and milestone_id != "":
+            try:
+                milestone = PaymentMilestone.objects.select_related(
+                    "contract__bid__project"
+                ).get(id=milestone_id)
+            except (PaymentMilestone.DoesNotExist, ValueError, TypeError):
+                return Response(
+                    {"error": "Milestone not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            if milestone.contract.bid.project.client != request.user:
+                return Response(
+                    {"error": "You do not have permission to fund this milestone."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        allow_mock = is_mock_payment_allowed()
         razorpay_order = None
-        if not is_placeholder:
+        if not allow_mock:
             try:
                 order_data = {
                     'amount': int(amount_dec * 100),  # paise
@@ -116,24 +137,29 @@ class ClientWalletDepositView(views.APIView):
                     'receipt': f'deposit_{uuid.uuid4().hex[:10]}',
                 }
                 razorpay_order = _get_razorpay_client().order.create(data=order_data)
+                order_id = razorpay_order['id']
             except Exception as e:
-                logger.warning("Failed to create Razorpay order for client deposit: %s. Falling back to mock.", e)
+                logger.error("Failed to create Razorpay order for client deposit: %s", e, exc_info=True)
+                return Response(
+                    {"error": "Payment gateway unavailable. Please try again."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE
+                )
+        else:
+            order_id = f"order_dep_{uuid.uuid4().hex[:12]}"
 
-        order_id = razorpay_order['id'] if razorpay_order else f"order_dep_{uuid.uuid4().hex[:12]}"
-        
         # Save Deposit Request
         ClientDeposit.objects.create(
             client=request.user,
             amount=amount_dec,
             status=ClientDeposit.Status.PENDING,
             razorpay_order_id=order_id,
-            auto_fund_milestone_id=milestone_id
+            auto_fund_milestone=milestone
         )
 
         return Response({
             "order_id": order_id,
             "amount": float(amount_dec),
-            "is_mock": not razorpay_order
+            "is_mock": allow_mock
         }, status=status.HTTP_201_CREATED)
 
 
@@ -147,45 +173,86 @@ class ClientWalletConfirmDepositView(views.APIView):
     def post(self, request, *args, **kwargs):
         order_id = request.data.get("razorpay_order_id")
         payment_id = request.data.get("razorpay_payment_id")
-        
+
         if not order_id or not payment_id:
             return Response(
                 {"error": "Order ID and Payment ID are required."},
                 status=status.HTTP_400_BAD_REQUEST
             )
-            
-        try:
-            deposit = ClientDeposit.objects.get(razorpay_order_id=order_id, client=request.user)
-        except ClientDeposit.DoesNotExist:
+
+        is_mock_order = isinstance(order_id, str) and order_id.startswith("order_dep_")
+        if is_mock_order and not is_mock_payment_allowed():
             return Response(
-                {"error": "Deposit transaction not found."},
-                status=status.HTTP_404_NOT_FOUND
+                {"error": "Mock deposits are disabled."},
+                status=status.HTTP_403_FORBIDDEN
             )
-            
-        if deposit.status != ClientDeposit.Status.PENDING:
-            return Response(
-                {"error": "Deposit has already been processed."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-            
+
+        is_valid_mock_payment = (
+            is_mock_order
+            and is_mock_payment_allowed()
+            and isinstance(payment_id, str)
+            and payment_id.startswith("pay_mock_")
+        )
+        if not is_valid_mock_payment:
+            signature = request.data.get("razorpay_signature")
+            if not signature or not isinstance(signature, str):
+                return Response(
+                    {"error": "Payment signature is required.", "code": "invalid_signature"},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if not verify_razorpay_signature(order_id, payment_id, signature):
+                return Response(
+                    {"error": "Invalid payment signature.", "code": "invalid_signature"},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
         with transaction.atomic():
+            try:
+                deposit = ClientDeposit.objects.select_for_update().get(
+                    razorpay_order_id=order_id,
+                    client=request.user
+                )
+            except ClientDeposit.DoesNotExist:
+                return Response(
+                    {"error": "Deposit transaction not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            if deposit.status != ClientDeposit.Status.PENDING:
+                return Response(
+                    {"error": "Deposit has already been processed."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if deposit.auto_fund_milestone_id:
+                milestone = deposit.auto_fund_milestone
+                if milestone.contract.bid.project.client != request.user:
+                    return Response(
+                        {"error": "You do not have permission to fund this milestone."},
+                        status=status.HTTP_403_FORBIDDEN
+                    )
+
             # Update deposit status
             deposit.status = ClientDeposit.Status.COMPLETED
             deposit.razorpay_payment_id = payment_id
-            deposit.save()
-            
+            deposit.save(update_fields=["status", "razorpay_payment_id", "updated_at"])
+
             # Lock wallet & update balance
             wallet, _ = ClientWallet.objects.select_for_update().get_or_create(client=request.user)
-            wallet.balance += deposit.amount
-            wallet.save()
-            
+            current_balance = (
+                wallet.balance if isinstance(wallet.balance, Decimal) else Decimal(str(wallet.balance))
+            )
+            wallet.balance = current_balance + deposit.amount
+            wallet.save(update_fields=["balance", "updated_at"])
+
             # If this deposit was triggered by a "Top-up & Pay" flow, automatically fund the milestone
-            if deposit.auto_fund_milestone:
+            if deposit.auto_fund_milestone_id:
                 milestone = deposit.auto_fund_milestone
                 if wallet.balance >= milestone.amount:
                     fund_milestone_from_wallet_service(milestone, request.user)
+                    wallet.refresh_from_db()
                     logger.info("Automatically funded milestone %s after top-up deposit %s", milestone.id, deposit.id)
-                    
+
         return Response({
             "message": "Deposit confirmed successfully and wallet balance updated.",
             "balance": float(wallet.balance)
@@ -194,29 +261,12 @@ class ClientWalletConfirmDepositView(views.APIView):
 
 class DownloadTransactionReceiptView(views.APIView):
     """
-    GET /api/payments/transactions/<id>/receipt/?type=<deposit|withdrawal|payment>&access=<jwt_token>
+    GET /api/payments/transactions/<id>/receipt/?type=<deposit|withdrawal|payment>
     Generates and downloads a styled PDF transaction receipt.
-    Allows token in query string so browser can download directly.
     """
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, id, *args, **kwargs):
-        # If the browser is opening this in a new tab, it won't have the Authorization header.
-        # We can accept the token from the query string instead.
-        token = request.query_params.get("access")
-        if not request.user.is_authenticated and token:
-            from rest_framework_simplejwt.authentication import JWTAuthentication
-            try:
-                validated_token = JWTAuthentication().get_validated_token(token)
-                request.user = JWTAuthentication().get_user(validated_token)
-            except Exception:
-                pass
-
-        if not request.user.is_authenticated:
-            return Response(
-                {"error": "Authentication required to download receipt."}, 
-                status=status.HTTP_401_UNAUTHORIZED
-            )
 
         tx_type = request.query_params.get("type", "payment").lower()
         
