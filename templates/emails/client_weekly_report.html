@@ -39,8 +39,16 @@
         </div>
     </div>
 
+    {% if pdf_url %}
+    <div style="text-align: center; margin: 28px 0;">
+        <a href="{{ pdf_url }}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #01579B; color: #ffffff !important; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 14px; box-shadow: 0 4px 12px rgba(1, 87, 155, 0.25);">
+            Download Progress Report PDF
+        </a>
+    </div>
+    {% endif %}
+
     <div class="instruction-card">
-        This progress report and complete activity timeline is permanently accessible anytime from your <strong>Client Dashboard</strong> at <a href="{{ frontend_url|default:'https://freelanceflow.debabrata.site' }}" target="_blank" rel="noopener noreferrer" style="color: #01579B; font-weight: 700; text-decoration: underline;">freelanceflow.site</a>.
+        This progress report and complete activity timeline is permanently accessible anytime from your <strong>Client Dashboard</strong> at <a href="{{ dashboard_url|default:'https://freelanceflow.debabrata.site' }}" target="_blank" rel="noopener noreferrer" style="color: #01579B; font-weight: 700; text-decoration: underline;">View Contract Workspace</a>.
     </div>
 
     <div class="notice-box">
