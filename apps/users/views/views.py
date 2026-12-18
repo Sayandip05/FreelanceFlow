@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework import status, generics, permissions
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
@@ -21,6 +23,8 @@ from apps.users.serializers import (
 from apps.users.services import create_user, update_profile, change_password
 from apps.users.selectors import get_user_by_id
 from core.exceptions import ValidationError
+
+logger = logging.getLogger("apps.users")
 class AuthRateThrottle(AnonRateThrottle):
     """Custom rate throttle for authentication endpoints."""
     scope = 'auth'
