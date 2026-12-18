@@ -67,13 +67,6 @@ class SecurityHeadersMiddleware:
         response["X-XSS-Protection"] = "1; mode=block"
         response["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
-        if settings.DEBUG:
-            response["Access-Control-Allow-Origin"] = "*"
-        else:
-            response["Access-Control-Allow-Origin"] = ", ".join(
-                settings.CORS_ALLOWED_ORIGINS
-            )
-
         return response
 
 
