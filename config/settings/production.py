@@ -56,10 +56,16 @@ CACHES = {
                 "max_connections": 50,
                 "ssl_cert_reqs": None,
             },
+            "IGNORE_EXCEPTIONS": True,
         },
         "KEY_PREFIX": "freelanceflow",
         "TIMEOUT": 300,
-    }
+    },
+    # Keep axes cache entry from base.py so brute-force tracking stays isolated
+    "axes": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "axes",
+    },
 }
 
 # Database connection pool
