@@ -33,6 +33,11 @@ class IsContractParticipant(permissions.BasePermission):
                 obj.contract.bid.freelancer == user or
                 obj.contract.bid.project.client == user
             )
+        elif isinstance(obj, Deliverable):
+            return (
+                obj.contract.bid.freelancer == user or
+                obj.contract.bid.project.client == user
+            )
         return False
 
 
