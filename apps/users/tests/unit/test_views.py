@@ -95,3 +95,11 @@ class UserMeAPITest(TestCase):
     def test_me_response_contains_email(self):
         resp = self.api_client.get("/api/users/me/")
         self.assertEqual(resp.data.get("email"), "me@test.com")
+
+    def test_patch_me_with_invalid_data_returns_400(self):
+        resp = self.api_client.patch(
+            "/api/users/me/",
+            {"hourly_rate": "not-a-number"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
