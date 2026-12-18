@@ -137,3 +137,36 @@ class DeliverableViewTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=auth(self.freelancer))
         response = self.client.post(f"/api/worklogs/deliverables/{deliverable.id}/approve/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_contract_participants_can_retrieve_deliverable_detail(self):
+        deliverable = Deliverable.objects.create(
+            contract=self.contract,
+            freelancer=self.freelancer,
+            title="Deliverable Detail Check",
+            description="Completed module.",
+            status=Deliverable.Status.SUBMITTED,
+        )
+        for participant in (self.client_user, self.freelancer):
+            self.client.credentials(HTTP_AUTHORIZATION=auth(participant))
+            response = self.client.get(f"/api/worklogs/deliverables/{deliverable.id}/")
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(response.data["id"], deliverable.id)
+
+    def test_client_weekly_report_email_includes_pdf_and_dashboard_links(self):
+        from django.template.loader import render_to_string
+        html = render_to_string(
+            "emails/client_weekly_report.html",
+            {
+                "client_name": "Alice Client",
+                "freelancer_name": "Bob Dev",
+                "project_title": "AI Portal",
+                "week_start": "2026-12-01",
+                "week_end": "2026-12-07",
+                "total_hours": "12.00",
+                "pdf_url": "https://example.blob.core.windows.net/media/report.pdf?sig=abc",
+                "dashboard_url": "https://app.example.com/client/contracts/42",
+            },
+        )
+        self.assertIn("https://example.blob.core.windows.net/media/report.pdf?sig=abc", html)
+        self.assertIn("https://app.example.com/client/contracts/42", html)
+        self.assertIn("Download Progress Report PDF", html)
