@@ -30,7 +30,5 @@ from .services_status import (
     is_user_online,
     get_online_users,
     get_online_count,
-    set_status_message,
-    clear_status_message,
     cleanup_stale_online_status,
 )

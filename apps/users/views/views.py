@@ -254,7 +254,7 @@ class ResendVerificationEmailView(generics.GenericAPIView):
         from apps.users.services import send_verification_email
         user = request.user
         
-        if user.is_active:
+        if user.is_email_verified:
             return Response(
                 {"error": "Email already verified.", "code": "already_verified"},
                 status=status.HTTP_400_BAD_REQUEST,

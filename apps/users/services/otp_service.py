@@ -22,6 +22,14 @@ def generate_otp() -> str:
     return str(secrets.randbelow(900000) + 100000)
 
 
+def _store_otp(key: str, data: Dict[str, Any], timeout: int) -> None:
+    """Store OTP payload in cache and verify persistence."""
+    cache.set(key, data, timeout=timeout)
+    if cache.get(key) is None:
+        logger.error("Failed to persist OTP in cache for key=%s", key)
+        raise ValidationError({"detail": "Authentication service is temporarily unavailable. Please try again later."})
+
+
 def _get_cooldown_remaining(cooldown_key: str) -> int:
     """Get remaining seconds on a cooldown key if supported by the cache backend."""
     try:
@@ -121,7 +129,7 @@ def initiate_registration_otp(
         "attempts": 0,
     }
 
-    cache.set(reg_key, data, timeout=OTP_TTL_SECONDS)
+    _store_otp(reg_key, data, timeout=OTP_TTL_SECONDS)
     cache.set(cooldown_key, True, timeout=COOLDOWN_TTL_SECONDS)
 
     _send_otp_email(to_email=email, otp_code=otp, flow="registration", first_name=first_name)
@@ -218,7 +226,7 @@ def resend_registration_otp(email: str) -> Dict[str, Any]:
     data["otp"] = new_otp
     data["attempts"] = 0
 
-    cache.set(reg_key, data, timeout=OTP_TTL_SECONDS)
+    _store_otp(reg_key, data, timeout=OTP_TTL_SECONDS)
     cache.set(cooldown_key, True, timeout=COOLDOWN_TTL_SECONDS)
 
     payload = data.get("payload", {})
@@ -263,7 +271,7 @@ def initiate_password_reset_otp(email: str) -> Dict[str, Any]:
         "attempts": 0,
     }
 
-    cache.set(pwd_key, data, timeout=OTP_TTL_SECONDS)
+    _store_otp(pwd_key, data, timeout=OTP_TTL_SECONDS)
     cache.set(cooldown_key, True, timeout=COOLDOWN_TTL_SECONDS)
 
     _send_otp_email(to_email=email, otp_code=otp, flow="password_reset", first_name=user.first_name)
@@ -386,7 +394,7 @@ def resend_password_reset_otp(email: str) -> Dict[str, Any]:
         "attempts": 0,
     }
 
-    cache.set(pwd_key, data, timeout=OTP_TTL_SECONDS)
+    _store_otp(pwd_key, data, timeout=OTP_TTL_SECONDS)
     cache.set(cooldown_key, True, timeout=COOLDOWN_TTL_SECONDS)
 
     _send_otp_email(to_email=email, otp_code=new_otp, flow="password_reset", first_name=user.first_name)

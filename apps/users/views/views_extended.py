@@ -8,16 +8,14 @@ from rest_framework.permissions import IsAuthenticated
 from django.core.exceptions import ValidationError
 from apps.users.serializers.serializers_extended import (
     ActivityLogSerializer, ActivitySummarySerializer,
-    UserOnlineStatusSerializer, UpdateStatusMessageSerializer,
-    OnlineUsersSerializer
+    UserOnlineStatusSerializer, OnlineUsersSerializer
 )
 from apps.users.services.services_activity import (
     get_user_activity_log, get_recent_logins,
     get_security_events, get_activity_summary
 )
 from apps.users.services.services_status import (
-    get_user_status, set_status_message, clear_status_message,
-    get_online_users, get_online_count, is_user_online
+    get_user_status, get_online_users, get_online_count, is_user_online
 )
 
 
@@ -35,7 +33,7 @@ class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
     
     def get_queryset(self):
         """Get activity logs for current user"""
-        return get_user_activity_log(self.request.user, limit=100)
+        return get_user_activity_log(self.request.user)
     
     @action(detail=False, methods=['get'])
     def security(self, request):
@@ -47,13 +45,22 @@ class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'])
     def summary(self, request):
         """Get activity summary"""
-        days = int(request.query_params.get('days', 30))
+        raw_days = request.query_params.get('days', 30)
+        try:
+            days = int(raw_days)
+            if days < 1:
+                raise ValueError("days must be positive")
+        except (ValueError, TypeError):
+            return Response(
+                {'error': 'Invalid days parameter; must be a positive integer.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         summary = get_activity_summary(request.user, days=days)
         
         # Convert dict to list of objects
         summary_list = [
-            {'action': action, 'count': count}
-            for action, count in summary.items()
+            {'action_type': action_type, 'count': count}
+            for action_type, count in summary.items()
         ]
         
         serializer = ActivitySummarySerializer(summary_list, many=True)
@@ -66,8 +73,7 @@ class OnlineStatusViewSet(viewsets.ViewSet):
     
     Endpoints:
     - GET /api/users/status/me/ - Get my status
-    - POST /api/users/status/message/ - Update status message
-    - DELETE /api/users/status/message/ - Clear status message
+    - POST/DELETE /api/users/status/message/ - Custom status messages unsupported
     - GET /api/users/status/online/ - Get online users
     - GET /api/users/status/count/ - Get online count
     """
@@ -79,36 +85,27 @@ class OnlineStatusViewSet(viewsets.ViewSet):
         status_data = get_user_status(request.user)
         return Response(status_data)
     
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post', 'delete'])
     def message(self, request):
-        """Update status message"""
-        serializer = UpdateStatusMessageSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        
-        message = serializer.validated_data.get('status_message', '')
-        
-        if message:
-            set_status_message(request.user, message)
-        else:
-            clear_status_message(request.user)
-        
-        return Response({
-            'message': 'Status message updated',
-            'status_message': message
-        })
-    
-    @action(detail=False, methods=['delete'])
-    def message(self, request):
-        """Clear status message"""
-        clear_status_message(request.user)
-        return Response({
-            'message': 'Status message cleared'
-        })
+        """Custom status messages are not supported by the current schema."""
+        return Response(
+            {'error': 'Custom status messages are not supported.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
     
     @action(detail=False, methods=['get'])
     def online(self, request):
         """Get list of online users"""
-        limit = int(request.query_params.get('limit', 50))
+        raw_limit = request.query_params.get('limit', 50)
+        try:
+            limit = int(raw_limit)
+            if limit < 1:
+                raise ValueError("limit must be positive")
+        except (ValueError, TypeError):
+            return Response(
+                {'error': 'Invalid limit parameter; must be a positive integer.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
         online_users = get_online_users(limit=limit)
         
         data = []

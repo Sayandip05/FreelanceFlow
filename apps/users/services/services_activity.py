@@ -7,16 +7,15 @@ from django.utils import timezone
 from apps.users.models.models_extended import ActivityLog
 
 @transaction.atomic
-def log_activity(user, action, resource_type=None, resource_id=None, 
-                 ip_address=None, user_agent=None, metadata=None):
+def log_activity(user, action_type, description="",
+                 ip_address=None, user_agent="", metadata=None):
     """
     Log a user activity
     
     Args:
         user: User instance
-        action: Action performed (e.g., 'LOGIN', 'CREATE_PROJECT', 'PAYMENT_RELEASED')
-        resource_type: Type of resource (e.g., 'project', 'contract', 'payment')
-        resource_id: ID of the resource
+        action_type: ActivityLog.ActionType value (e.g., 'LOGIN', 'PROJECT_CREATED')
+        description: Human-readable description of the activity
         ip_address: User's IP address
         user_agent: User's browser/client info
         metadata: Additional data as dict
@@ -26,77 +25,68 @@ def log_activity(user, action, resource_type=None, resource_id=None,
     """
     return ActivityLog.objects.create(
         user=user,
-        action=action,
-        resource_type=resource_type,
-        resource_id=resource_id,
+        action_type=action_type,
+        description=description,
         ip_address=ip_address,
-        user_agent=user_agent,
+        user_agent=user_agent or "",
         metadata=metadata or {}
     )
 
 
-def get_user_activity_log(user, limit=50, action=None, resource_type=None):
+def get_user_activity_log(user, limit=None, action_type=None):
     """
     Get activity log for a user
     
     Args:
         user: User instance
-        limit: Number of records to return
-        action: Filter by action type
-        resource_type: Filter by resource type
+        limit: Optional maximum number of records to return
+        action_type: Filter by ActivityLog.ActionType value
     
     Returns:
         QuerySet of ActivityLog
     """
     queryset = ActivityLog.objects.filter(user=user).select_related('user')
     
-    if action:
-        queryset = queryset.filter(action=action)
+    if action_type:
+        queryset = queryset.filter(action_type=action_type)
     
-    if resource_type:
-        queryset = queryset.filter(resource_type=resource_type)
-    
-    return queryset.order_by('-created_at')[:limit]
+    queryset = queryset.order_by('-created_at')
+    if limit is not None:
+        return queryset[:limit]
+    return queryset
 
 
 def get_recent_logins(user, limit=10):
     """Get recent login activities for a user"""
     return ActivityLog.objects.filter(
         user=user,
-        action='LOGIN'
+        action_type=ActivityLog.ActionType.LOGIN
     ).select_related('user').order_by('-created_at')[:limit]
 
 
 def get_security_events(user, limit=20):
     """Get security-related events for a user"""
     security_actions = [
-        'LOGIN',
-        'LOGOUT',
-        'PASSWORD_CHANGE',
-        'PASSWORD_RESET',
-        'GOOGLE_LOGIN',
-        'FAILED_LOGIN'
+        ActivityLog.ActionType.LOGIN,
+        ActivityLog.ActionType.LOGOUT,
+        ActivityLog.ActionType.PASSWORD_CHANGED,
     ]
     
     return ActivityLog.objects.filter(
         user=user,
-        action__in=security_actions
+        action_type__in=security_actions
     ).select_related('user').order_by('-created_at')[:limit]
 
 
 def get_payment_activities(user, limit=20):
     """Get payment-related activities for a user"""
     payment_actions = [
-        'PAYMENT_CREATED',
-        'PAYMENT_RELEASED',
-        'REFUND_PROCESSED',
-        'DISPUTE_CREATED',
-        'DISPUTE_RESOLVED'
+        ActivityLog.ActionType.PAYMENT_MADE,
     ]
     
     return ActivityLog.objects.filter(
         user=user,
-        action__in=payment_actions
+        action_type__in=payment_actions
     ).select_related('user').order_by('-created_at')[:limit]
 
 
@@ -105,7 +95,7 @@ def get_activity_summary(user, days=30):
     Get activity summary for a user
     
     Returns:
-        Dict with activity counts by action type
+        Dict with activity counts by action_type
     """
     from django.db.models import Count
     from datetime import timedelta
@@ -115,54 +105,22 @@ def get_activity_summary(user, days=30):
     summary = ActivityLog.objects.filter(
         user=user,
         created_at__gte=since
-    ).values('action').annotate(
+    ).values('action_type').annotate(
         count=Count('id')
     ).order_by('-count')
     
-    return {item['action']: item['count'] for item in summary}
+    return {item['action_type']: item['count'] for item in summary}
 
 
-# Activity action constants
+# Activity action constants aligned with ActivityLog.ActionType
 class ActivityAction:
-    # Authentication
-    LOGIN = 'LOGIN'
-    LOGOUT = 'LOGOUT'
-    GOOGLE_LOGIN = 'GOOGLE_LOGIN'
-    REGISTER = 'REGISTER'
-    PASSWORD_CHANGE = 'PASSWORD_CHANGE'
-    PASSWORD_RESET = 'PASSWORD_RESET'
-    FAILED_LOGIN = 'FAILED_LOGIN'
-    
-    # Projects
-    PROJECT_CREATED = 'PROJECT_CREATED'
-    PROJECT_UPDATED = 'PROJECT_UPDATED'
-    PROJECT_DELETED = 'PROJECT_DELETED'
-    PROJECT_BOOKMARKED = 'PROJECT_BOOKMARKED'
-    
-    # Bidding
-    BID_SUBMITTED = 'BID_SUBMITTED'
-    BID_ACCEPTED = 'BID_ACCEPTED'
-    BID_REJECTED = 'BID_REJECTED'
-    BID_RETRACTED = 'BID_RETRACTED'
-    
-    # Contracts
-    CONTRACT_CREATED = 'CONTRACT_CREATED'
-    CONTRACT_COMPLETED = 'CONTRACT_COMPLETED'
-    CONTRACT_TERMINATED = 'CONTRACT_TERMINATED'
-    
-    # Payments
-    PAYMENT_CREATED = 'PAYMENT_CREATED'
-    PAYMENT_RELEASED = 'PAYMENT_RELEASED'
-    REFUND_PROCESSED = 'REFUND_PROCESSED'
-    DISPUTE_CREATED = 'DISPUTE_CREATED'
-    DISPUTE_RESOLVED = 'DISPUTE_RESOLVED'
-    
-    # Reviews
-    REVIEW_SUBMITTED = 'REVIEW_SUBMITTED'
-    REVIEW_RESPONDED = 'REVIEW_RESPONDED'
-    
-    # Profile
-    PROFILE_UPDATED = 'PROFILE_UPDATED'
-    AVATAR_UPDATED = 'AVATAR_UPDATED'
-    ACCOUNT_DEACTIVATED = 'ACCOUNT_DEACTIVATED'
-    ACCOUNT_REACTIVATED = 'ACCOUNT_REACTIVATED'
+    LOGIN = ActivityLog.ActionType.LOGIN
+    LOGOUT = ActivityLog.ActionType.LOGOUT
+    PROJECT_CREATED = ActivityLog.ActionType.PROJECT_CREATED
+    BID_PLACED = ActivityLog.ActionType.BID_PLACED
+    CONTRACT_SIGNED = ActivityLog.ActionType.CONTRACT_SIGNED
+    PAYMENT_MADE = ActivityLog.ActionType.PAYMENT_MADE
+    REVIEW_POSTED = ActivityLog.ActionType.REVIEW_POSTED
+    PROFILE_UPDATED = ActivityLog.ActionType.PROFILE_UPDATED
+    PASSWORD_CHANGED = ActivityLog.ActionType.PASSWORD_CHANGED
+    OTHER = ActivityLog.ActionType.OTHER

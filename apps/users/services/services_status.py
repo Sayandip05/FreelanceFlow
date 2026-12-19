@@ -8,14 +8,13 @@ from datetime import timedelta
 from apps.users.models.models_extended import UserOnlineStatus
 
 @transaction.atomic
-def update_online_status(user, is_online=True, status_message=None):
+def update_online_status(user, is_online=True):
     """
     Update user's online status
     
     Args:
         user: User instance
         is_online: Boolean indicating online status
-        status_message: Optional status message
     
     Returns:
         UserOnlineStatus instance
@@ -25,15 +24,14 @@ def update_online_status(user, is_online=True, status_message=None):
         defaults={
             'is_online': is_online,
             'last_seen': timezone.now(),
-            'status_message': status_message
         }
     )
     return status
 
 
-def set_user_online(user, status_message=None):
+def set_user_online(user):
     """Mark user as online"""
-    return update_online_status(user, is_online=True, status_message=status_message)
+    return update_online_status(user, is_online=True)
 
 
 def set_user_offline(user):
@@ -54,20 +52,18 @@ def get_user_status(user):
     Get user's online status
     
     Returns:
-        Dict with is_online, last_seen, status_message
+        Dict with is_online, last_seen
     """
     try:
         status = UserOnlineStatus.objects.get(user=user)
         return {
             'is_online': status.is_online,
             'last_seen': status.last_seen,
-            'status_message': status.status_message
         }
     except UserOnlineStatus.DoesNotExist:
         return {
             'is_online': False,
             'last_seen': None,
-            'status_message': None
         }
 
 
@@ -117,22 +113,6 @@ def get_online_count():
         is_online=True,
         last_seen__gte=time_threshold
     ).count()
-
-
-def set_status_message(user, message):
-    """Set user's status message"""
-    UserOnlineStatus.objects.update_or_create(
-        user=user,
-        defaults={'status_message': message}
-    )
-
-
-def clear_status_message(user):
-    """Clear user's status message"""
-    UserOnlineStatus.objects.update_or_create(
-        user=user,
-        defaults={'status_message': None}
-    )
 
 
 def cleanup_stale_online_status():

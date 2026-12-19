@@ -18,6 +18,5 @@ from .serializers_extended import (
     ActivityLogSerializer,
     ActivitySummarySerializer,
     UserOnlineStatusSerializer,
-    UpdateStatusMessageSerializer,
     OnlineUsersSerializer,
 )
