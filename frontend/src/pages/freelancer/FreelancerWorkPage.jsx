@@ -82,6 +82,11 @@ const FreelancerWorkPage = () => {
   const [workspaceMap, setWorkspaceMap] = useState({})
   const [errorMsg, setErrorMsg] = useState('')
   const pollTimerRef = useRef(null)
+  const activeMilestoneIdRef = useRef(activeMilestoneId)
+
+  useEffect(() => {
+    activeMilestoneIdRef.current = activeMilestoneId
+  }, [activeMilestoneId])
 
   useEffect(() => {
     if (contractId) loadContextBundle()
@@ -163,16 +168,22 @@ const FreelancerWorkPage = () => {
         const nextMap = {}
         milestones.forEach((m) => {
           const existingWS = prev[m.id] || {}
-          const matchingDraft =
+          const serverDraft =
             milestoneDrafts.find((d) => d.milestone_id === m.id) ||
             (m.id === targetId ? data.active_draft : null)
-          const pdfUrl = extractPdfLink(m) || matchingDraft?.pdf_url || existingWS.pdfUrl || null
+          const keepUnsavedEdits =
+            serverDraft &&
+            existingWS.activeDraft?.id === serverDraft.id &&
+            serverDraft.status === 'DRAFT' &&
+            existingWS.activeDraft?.status === 'DRAFT'
+          const resolvedDraft = keepUnsavedEdits ? existingWS.activeDraft : (serverDraft || null)
+          const pdfUrl = extractPdfLink(m) || resolvedDraft?.pdf_url || null
 
           nextMap[m.id] = {
-            activeDraft: matchingDraft || existingWS.activeDraft || null,
+            activeDraft: resolvedDraft,
             notes: existingWS.notes || '',
             pdfUrl,
-            workerError: matchingDraft?.last_error || existingWS.workerError || '',
+            workerError: resolvedDraft?.last_error || existingWS.workerError || '',
           }
         })
         return nextMap
@@ -221,7 +232,7 @@ const FreelancerWorkPage = () => {
         const data = JSON.parse(event.data)
         if (data.type === 'ai_draft_pdf_ready') {
           const { pdf_url, milestone_id } = data.payload || {}
-          const targetMid = milestone_id || activeMilestoneId
+          const targetMid = milestone_id || activeMilestoneIdRef.current
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current)
             pollTimerRef.current = null
@@ -246,7 +257,7 @@ const FreelancerWorkPage = () => {
           loadContextBundle()
         } else if (data.type === 'ai_draft_pdf_error') {
           const { error, milestone_id } = data.payload || {}
-          const targetMid = milestone_id || activeMilestoneId
+          const targetMid = milestone_id || activeMilestoneIdRef.current
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current)
             pollTimerRef.current = null
@@ -280,7 +291,7 @@ const FreelancerWorkPage = () => {
 
     socket.onerror = () => socket.close()
     return () => socket.close()
-  }, [contractId, activeMilestoneId])
+  }, [contractId])
 
   // ── 1-Click Sync Form Generation ───────────────────────────────────────────
   const handleGenerateForm = async (forceRegenerate = false) => {

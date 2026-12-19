@@ -133,7 +133,7 @@ const FreelancerEarningsPage = () => {
   }, 0)
   const pendingAmount = payments
     .filter(p => p.status === 'ESCROWED')
-    .reduce((s, p) => s + parseFloat(p.total_amount * 0.9 || 0), 0)
+    .reduce((s, p) => s + parseFloat(p.freelancer_amount || p.total_amount * 0.9 || 0), 0)
 
   // Monthly summary (simple grouping)
   const monthlyData = releasedPayments.reduce((acc, p) => {
@@ -266,7 +266,7 @@ const FreelancerEarningsPage = () => {
                           </div>
                         </div>
                         <div className="text-right">
-                          <p className="font-bold text-green-600">+${net.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                          <p className="font-bold text-green-600">+{formatCurrency(net)}</p>
                           <span className="text-[10px] font-bold text-green-700 bg-green-50 px-2 py-0.5 rounded">Received</span>
                         </div>
                       </div>
