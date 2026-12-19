@@ -19,27 +19,42 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
+// Shared in-flight refresh promise prevents concurrent 401 calls from reusing a rotated/blacklisted refresh token
+let refreshPromise = null
+
 // Response interceptor to handle token refresh
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true
       const refreshToken = localStorage.getItem('refresh_token')
-      
+
       if (refreshToken) {
         try {
-          const response = await axios.post(
-            `${import.meta.env.VITE_API_URL || 'http://localhost:8000/api'}/users/token/refresh/`,
-            { refresh: refreshToken }
-          )
-          
-          const { access } = response.data
-          localStorage.setItem('access_token', access)
-          originalRequest.headers.Authorization = `Bearer ${access}`
-          
+          if (!refreshPromise) {
+            refreshPromise = axios
+              .post(
+                `${import.meta.env.VITE_API_URL || 'http://localhost:8000/api'}/users/token/refresh/`,
+                { refresh: refreshToken }
+              )
+              .then((res) => {
+                const { access, refresh } = res.data
+                localStorage.setItem('access_token', access)
+                if (refresh) {
+                  localStorage.setItem('refresh_token', refresh)
+                }
+                return access
+              })
+              .finally(() => {
+                refreshPromise = null
+              })
+          }
+
+          const newAccess = await refreshPromise
+          originalRequest.headers.Authorization = `Bearer ${newAccess}`
           return api(originalRequest)
         } catch (refreshError) {
           // Refresh failed, logout user
@@ -50,7 +65,7 @@ api.interceptors.response.use(
         }
       }
     }
-    
+
     return Promise.reject(error)
   }
 )

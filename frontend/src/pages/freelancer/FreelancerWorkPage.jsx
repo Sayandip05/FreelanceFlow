@@ -36,13 +36,17 @@ const statusBadge = (status) => {
       return { label: 'Under Review', cls: 'bg-amber-50 text-amber-700 border-amber-200' }
     case 'IN_PROGRESS':
       return { label: 'In Progress', cls: 'bg-blue-50 text-blue-700 border-blue-200' }
+    case 'OVERDUE':
+      return { label: 'Overdue', cls: 'bg-rose-50 text-rose-700 border-rose-200' }
+    case 'REFUNDED':
+      return { label: 'Refunded', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
     default:
       return { label: 'Awaiting Escrow', cls: 'bg-gray-100 text-gray-600 border-gray-200' }
   }
 }
 
 const isApproved = (m) => m?.status === 'APPROVED' || m?.status === 'PAID'
-const isFunded = (m) => m?.status === 'IN_PROGRESS'
+const isFunded = (m) => m?.status === 'IN_PROGRESS' || m?.status === 'OVERDUE'
 const isSubmitted = (m) => m?.status === 'SUBMITTED'
 const isPending = (m) => !isApproved(m) && !isFunded(m) && !isSubmitted(m)
 

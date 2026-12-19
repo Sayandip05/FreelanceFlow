@@ -79,6 +79,11 @@ export default function ClientContractDetailPage() {
   // Termination explanation
   const [terminateExplanation, setTerminateExplanation] = useState('')
 
+  // Overdue escrow refund modal state
+  const [milestoneToRefund, setMilestoneToRefund] = useState(null)
+  const [refundReason, setRefundReason] = useState('')
+  const [showRefundModal, setShowRefundModal] = useState(false)
+
 
 
   const wsRef = useRef(null)
@@ -149,6 +154,7 @@ export default function ClientContractDetailPage() {
         const milestoneEvents = [
           'milestone_funded', 'milestone_submitted',
           'milestone_approved', 'milestone_rejected',
+          'milestone_overdue', 'milestone_refunded',
           'worklog_update', 'ai_draft_pdf_ready',
         ]
         if (milestoneEvents.includes(data.type)) {
@@ -248,8 +254,32 @@ export default function ClientContractDetailPage() {
     .reduce((sum, m) => sum + parseFloat(m.amount || 0), 0)
   
   const inEscrowAmount = milestones
-    .filter((m) => m.status === 'IN_PROGRESS' || m.status === 'SUBMITTED')
+    .filter((m) => m.status === 'IN_PROGRESS' || m.status === 'OVERDUE' || m.status === 'SUBMITTED')
     .reduce((sum, m) => sum + parseFloat(m.amount || 0), 0)
+
+  const totalRefundableEscrow = milestones
+    .filter((m) => m.status === 'IN_PROGRESS' || m.status === 'OVERDUE')
+    .reduce((sum, m) => sum + parseFloat(m.amount || 0), 0)
+
+  const handleConfirmOverdueRefund = async (e) => {
+    e.preventDefault()
+    if (!milestoneToRefund) return
+    setActionLoading(true)
+    try {
+      const res = await paymentsAPI.claimOverdueRefund(milestoneToRefund.id, refundReason.trim())
+      toast.success(
+        `Refunded ${formatCurrency(res.data?.refunded_amount || totalRefundableEscrow)} to Client Wallet. Contract terminated.`
+      )
+      setShowRefundModal(false)
+      setMilestoneToRefund(null)
+      setRefundReason('')
+      await loadContractData(false)
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Could not claim overdue escrow refund.')
+    } finally {
+      setActionLoading(false)
+    }
+  }
 
   const pendingFundingAmount = milestones
     .filter((m) => m.status === 'PENDING')
@@ -886,6 +916,8 @@ support@freelanceflow.com
                 {milestones.map((m, index) => {
                   const isPaid = m.status === 'APPROVED' || m.status === 'PAID'
                   const isSubmitted = m.status === 'SUBMITTED'
+                  const isOverdue = m.status === 'OVERDUE'
+                  const isRefunded = m.status === 'REFUNDED'
                   const isFunded = m.status === 'IN_PROGRESS' || m.status === 'FUNDED'
                   const isPending = m.status === 'PENDING'
 
@@ -961,6 +993,16 @@ support@freelanceflow.com
                             <Lock className="w-3.5 h-3.5 text-indigo-600" /> Funded in Escrow
                           </span>
                         )}
+                        {isOverdue && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" /> Overdue (No Submission)
+                          </span>
+                        )}
+                        {isRefunded && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                            Refunded to Wallet
+                          </span>
+                        )}
                         {isPending && (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-gray-100 text-gray-600 border border-gray-200">
                             Pending Escrow Deposit
@@ -1005,6 +1047,27 @@ support@freelanceflow.com
                         {isFunded && (
                           <span className="text-xs font-semibold text-gray-400 italic">
                             Work In Progress
+                          </span>
+                        )}
+
+                        {isOverdue && m.can_claim_refund && contract?.status === 'ACTIVE' && (
+                          <button
+                            type="button"
+                            disabled={actionLoading}
+                            onClick={() => {
+                              setMilestoneToRefund(m)
+                              setRefundReason('')
+                              setShowRefundModal(true)
+                            }}
+                            className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all flex items-center gap-1.5 ml-auto disabled:opacity-50"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" /> Claim Escrow Refund
+                          </button>
+                        )}
+
+                        {isRefunded && (
+                          <span className="text-xs font-semibold text-slate-400 italic">
+                            Escrow Refunded
                           </span>
                         )}
 
@@ -1678,6 +1741,76 @@ support@freelanceflow.com
                 )}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Overdue Escrow Refund Confirmation Modal ─────────────────────── */}
+      {showRefundModal && milestoneToRefund && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-5 relative animate-in fade-in zoom-in-95 duration-200">
+            <button
+              type="button"
+              onClick={() => {
+                setShowRefundModal(false)
+                setMilestoneToRefund(null)
+              }}
+              className="absolute top-5 right-5 text-gray-400 hover:text-gray-800 p-1.5 rounded-full hover:bg-gray-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-2xl bg-rose-50 text-rose-600">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-extrabold text-gray-900">Claim Escrow Refund</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Milestone "{milestoneToRefund.title}" is overdue past its grace period with no submission.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1.5">
+              <p><strong>Refund to Client Wallet:</strong> {formatCurrency(totalRefundableEscrow)} (all remaining escrowed milestones)</p>
+              <p><strong>Contract effect:</strong> Contract will be marked <strong>TERMINATED</strong>. Previously paid milestones stay paid.</p>
+            </div>
+
+            <form onSubmit={handleConfirmOverdueRefund} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Reason (optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  placeholder="e.g., No response or deliverable after deadline grace period."
+                  className="w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRefundModal(false)
+                    setMilestoneToRefund(null)
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl disabled:opacity-50"
+                >
+                  {actionLoading ? 'Processing Refund...' : 'Confirm Refund & Terminate'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

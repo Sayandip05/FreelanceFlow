@@ -146,6 +146,7 @@ export default function FreelancerContractDetailPage() {
         const milestoneEvents = [
           'milestone_funded', 'milestone_submitted',
           'milestone_approved', 'milestone_rejected',
+          'milestone_overdue', 'milestone_refunded',
           'worklog_update',
         ]
         if (milestoneEvents.includes(data.type)) {
@@ -238,7 +239,7 @@ export default function FreelancerContractDetailPage() {
     .reduce((sum, m) => sum + parseFloat(m.amount || 0), 0)
   
   const inEscrowAmount = milestones
-    .filter((m) => m.status === 'IN_PROGRESS' || m.status === 'SUBMITTED' || m.status === 'FUNDED')
+    .filter((m) => m.status === 'IN_PROGRESS' || m.status === 'OVERDUE' || m.status === 'SUBMITTED' || m.status === 'FUNDED')
     .reduce((sum, m) => sum + parseFloat(m.amount || 0), 0)
 
   const pendingFundingAmount = milestones
@@ -603,6 +604,8 @@ export default function FreelancerContractDetailPage() {
                 {milestones.map((m, index) => {
                   const isPaid = m.status === 'APPROVED' || m.status === 'PAID'
                   const isSubmitted = m.status === 'SUBMITTED'
+                  const isOverdue = m.status === 'OVERDUE'
+                  const isRefunded = m.status === 'REFUNDED'
                   const isFunded = m.status === 'IN_PROGRESS' || m.status === 'FUNDED'
                   const isPending = m.status === 'PENDING'
 
@@ -616,6 +619,12 @@ export default function FreelancerContractDetailPage() {
                         <p className="font-bold text-gray-900">{m.title}</p>
                         {m.description && (
                           <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{m.description}</p>
+                        )}
+                        {!isPaid && !isSubmitted && isOverdue && (
+                          <div className="mt-2 p-2.5 bg-rose-50 rounded-xl text-xs text-rose-900 border border-rose-200 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" />
+                            <span className="font-semibold">Overdue: Submit now to avoid client escrow refund & termination.</span>
+                          </div>
                         )}
                         {!isPaid && !isSubmitted && m.client_feedback && (
                           <div className="mt-2 p-2.5 bg-amber-50 rounded-xl text-xs text-amber-900 border border-amber-200">
@@ -649,6 +658,16 @@ export default function FreelancerContractDetailPage() {
                             <Lock className="w-3.5 h-3.5 text-indigo-600" /> Escrow Funded (Safe to Work)
                           </span>
                         )}
+                        {isOverdue && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" /> Overdue (Action Required)
+                          </span>
+                        )}
+                        {isRefunded && (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                            Refunded to Client
+                          </span>
+                        )}
                         {isPending && (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-500 border border-gray-200">
                             Awaiting Escrow Deposit
@@ -657,12 +676,12 @@ export default function FreelancerContractDetailPage() {
                       </td>
 
                       <td className="py-4 px-4 text-right whitespace-nowrap">
-                        {isFunded && (
+                        {(isFunded || isOverdue) && (
                           <button
                             onClick={() => navigate(`/freelancer/worklogs/${contractId}?milestone=${m.id}`)}
-                            className="px-3.5 py-1.5 bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all flex items-center gap-1.5 ml-auto cursor-pointer"
+                            className={`px-3.5 py-1.5 text-white text-xs font-bold rounded-xl shadow-sm transition-all flex items-center gap-1.5 ml-auto cursor-pointer ${isOverdue ? 'bg-rose-600 hover:bg-rose-700' : 'bg-primary-600 hover:bg-primary-700'}`}
                           >
-                            <FileText className="w-3.5 h-3.5" /> Log Work / Submit Deliverable
+                            <FileText className="w-3.5 h-3.5" /> {isOverdue ? 'Submit Overdue Work' : 'Log Work / Submit Deliverable'}
                           </button>
                         )}
 

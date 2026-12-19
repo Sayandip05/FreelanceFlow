@@ -46,6 +46,9 @@ export const paymentsAPI = {
   rejectMilestone: (milestoneId, feedback = '') =>
     api.post(`/payments/milestones/${milestoneId}/reject/`, { feedback }),
 
+  claimOverdueRefund: (milestoneId, reason = '') =>
+    api.post(`/payments/milestones/${milestoneId}/claim-refund/`, { reason }),
+
   getMilestoneProgress: (contractId) =>
     api.get(`/payments/milestones/${contractId}/milestone-progress/`),
 
