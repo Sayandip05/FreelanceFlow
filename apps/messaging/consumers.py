@@ -80,6 +80,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.close(code=4003)
             return
 
+        # Update group name in case _is_contract_participant resolved conversation_id -> contract_id
+        self.room_group_name = f"chat_{self.contract_id}"
+
         # Step 3 — Join the channel group for this contract
         await self.channel_layer.group_add(self.room_group_name, self.channel_name)
 

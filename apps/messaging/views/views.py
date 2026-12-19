@@ -104,5 +104,5 @@ class MessageViewSet(viewsets.ReadOnlyModelViewSet):
                 'sender',
                 'sender__freelancer_profile',
                 'sender__client_profile',
-            ).order_by('-created_at')[:50]
+            ).order_by('-created_at')
         return Message.objects.none()
