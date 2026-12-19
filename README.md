@@ -1,325 +1,166 @@
 # FreelanceFlow
 
-**AI-Powered Freelance Marketplace with Milestone Escrow, Vector-Grounded Worklogs & Real-Time Collaboration**
+**A freelance marketplace built to stop ghosting after partial payments — using milestone escrow, AI-generated worklog PDFs, and real-time contracts.**
 
 [![Django](https://img.shields.io/badge/Django-4.2-092E20?style=for-the-badge&logo=django)](https://www.djangoproject.com/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-6.0-646CFF?style=for-the-badge&logo=vite)](https://vitejs.dev/)
 [![Qdrant](https://img.shields.io/badge/Qdrant-Vector_Cloud-DC2626?style=for-the-badge&logo=qdrant)](https://qdrant.tech/)
-[![Groq](https://img.shields.io/badge/Groq-Llama_3.3_70B-F55036?style=for-the-badge)](https://groq.com/)
+[![Groq](https://img.shields.io/badge/Groq-openai%2Fgpt--oss--120b-F55036?style=for-the-badge)](https://groq.com/)
 [![Gemini](https://img.shields.io/badge/Google_Gemini-2.0_Flash-4285F4?style=for-the-badge&logo=google)](https://ai.google.dev/)
 [![Docker](https://img.shields.io/badge/Docker-Enabled-2496ED?style=for-the-badge&logo=docker)](https://www.docker.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 
 ---
 
-## 🎯 Problem It Solves
+## Why We Built This Project
 
-Traditional freelance platforms suffer from three core trust failures:
-1. **Clients pay upfront with zero delivery guarantee** or face opaque progress updates.
-2. **Freelancers complete work but face payout delays**, scope creep, or non-payment.
-3. **There is no tamper-evident audit trail** of tasks performed, hours logged, and milestone sign-offs.
+FreelanceFlow started as a **final-year project** inspired by a real **B2B Services** startup problem statement from **Razorpay**:
 
-**FreelanceFlow** solves all three through:
-- 🛡️ **Milestone-Based Escrow**: Funds are locked in Razorpay Escrow before work begins and automatically released upon client deliverable sign-off.
-- 🤖 **Vector-Grounded AI Worklog Assistant**: Conversational LangGraph AI grounded via **Qdrant Vector Cloud** (`gemini-embedding-001` 3072-dim embeddings) and **Groq LLaMA 3.3 70B** (with automated **Gemini 2.0 Flash** fallback) to synthesize structured weekly deliverables and compile PDF reports.
-- ⚡ **Real-Time ASGI WebSockets**: In-memory channel communication powered by Daphne with live typing indicators and bi-directional read receipts (`✓` / `✓✓`).
-- 🔔 **Instant Notification Hub**: Persistent header bell with live unread badge, hover auto-expansion, and multi-channel preferences (In-App, Email, Push).
+> **"Why do freelancers ghost projects after partial payments without accountability systems?"**
+>
+> *Businesses hiring ad-hoc freelancers through informal channels experience high churn rates when workers disappear mid-project after receiving partial payments, leaving companies with incomplete deliverables and no legal framework to recover damages or enforce completion.*
 
----
+| Severity | TAM | Whitespace | Frequency | Itch Score |
+| :---: | :---: | :---: | :---: | :---: |
+| **8** | **7** | **7.5** | **7** | **76** |
 
-## 🧭 Interactive Workflow Diagrams
+![Razorpay B2B Services Problem Statement](docs/assets/razorpay-problem-statement.jpg)
 
-### 1. 🧑‍💻 Freelancer Experience Journey
+### How FreelanceFlow Solves It (Simple View)
 
-```mermaid
-flowchart TD
-    classDef startEnd fill:#4F46E5,stroke:#312E81,stroke-width:2px,color:#fff;
-    classDef process fill:#EEF2FF,stroke:#6366F1,stroke-width:2px,color:#1E1B4B;
-    classDef ai fill:#FDF4FF,stroke:#A855F7,stroke-width:2px,color:#581C87;
-    classDef escrow fill:#ECFDF5,stroke:#10B981,stroke-width:2px,color:#064E3B;
+| Problem | What FreelanceFlow Does | Status |
+| :--- | :--- | :---: |
+| Informal chats & vague agreements | Structured `Project → Bid → Contract` workflow with contract-scoped messaging | Implemented |
+| Paying money upfront blindly | **Milestone Escrow:** funds stay locked in Razorpay Escrow / `ClientWallet` until the client approves each milestone | Implemented |
+| No clear proof of work | **1-Click AI Milestone Worklog:** AI reads contract context from PostgreSQL + Qdrant, fills an editable form, builds a PDF on Azure Blob, emails the client, and saves a `DeliveryProof` | Implemented |
+| No reputation cost | Two-way **Reviews** (overall, communication, quality, professionalism) tied to contracts | Implemented |
+| No way to raise issues | **Dispute** (`POST /api/payments/disputes/`) and **Termination** (`POST /api/bidding/contracts/{id}/terminate/`) request APIs *(admin UI pending)* | Partial |
+| Missed deadlines with silence | **Overdue "Claim Escrow Refund" Rule:** funded milestones past `due_date + 3 days` with no submission become `OVERDUE`, letting the client refund held escrow to `ClientWallet` and terminate the contract ([plan](docs/superpowers/plans/2026-12-20-overdue-milestone-ghosting-refund.md)) | Implemented |
 
-    Start([Freelancer Sign Up / Google SSO]):::startEnd --> Onboard[Profile Setup: Skills, Hourly Rate, Bio]:::process
-    Onboard --> Browse[Browse Marketplace & Submit Proposal / Bid]:::process
-    Browse --> Hired{Client Accepts Bid?}
-    
-    Hired -- No --> Browse
-    Hired -- Yes --> Contract[Contract Activated & Milestones Set]:::escrow
-    
-    Contract --> AIBot[Open AI Worklog Assistant]:::ai
-    AIBot --> Context[Qdrant Semantic Grounding: Project Scope & Goals]:::ai
-    Context --> Chat[Log Daily Tasks via Natural Language Chat]:::ai
-    
-    Chat --> GenDraft[AI Synthesizes Structured Deliverable & PDF]:::ai
-    GenDraft --> Submit[Submit Milestone Deliverable with Proof]:::process
-    
-    Submit --> ClientReview{Client Approves Deliverable?}
-    ClientReview -- Revisions Requested --> Chat
-    ClientReview -- Approved --> EscrowRelease[Funds Released from Escrow]:::escrow
-    
-    EscrowRelease --> Review[Dual-Blind Client Review & Feedback]:::process
-    Review --> End([Project Completed & Earnings Paid]):::startEnd
-```
+> **Honest scope:** Software cannot replace courts to force work or recover damages above escrow. FreelanceFlow focuses on **prevention, held-escrow protection, and clear proof-of-work records** so informal ghosting becomes much harder.
 
----
+### How to Defend It (Viva / Review Q&A)
+- **2-line pitch:** *"Inspired by Razorpay's B2B Services Problem #76 (Itch 76, Severity 8), this prototype focuses on what software can actually enforce: milestone-locked escrow, structured AI-documented worklog PDFs, two-way reviews, and overdue escrow refund protection."*
+- **"What if the freelancer takes Milestone 1 and ghosts?"** → *"Paid work (M1) is already delivered and approved. All remaining escrowed funds (M2+) are protected and refundable, and every deliverable/timestamp stays archived as evidence."*
+- **"Where is the legal framework?"** → *"Enforcing legal damages requires courts, KYC, and e-sign laws — intentionally out of scope for an academic software prototype. FreelanceFlow prevents the loss before legal action is needed."*
 
-### 2. 🏢 Client Project & Escrow Journey
+### Market Comparison (Why This Still Matters)
 
-```mermaid
-flowchart TD
-    classDef startEnd fill:#0F172A,stroke:#020617,stroke-width:2px,color:#fff;
-    classDef process fill:#F0F9FF,stroke:#0284C7,stroke-width:2px,color:#0C4A6E;
-    classDef escrow fill:#ECFDF5,stroke:#059669,stroke-width:2px,color:#064E3B;
-    classDef alert fill:#FFF1F2,stroke:#E11D48,stroke-width:2px,color:#881337;
+Major marketplaces **do** have escrow and unresponsive-freelancer refund timeouts — Razorpay's problem statement specifically highlights **informal off-platform hiring** (WhatsApp/email/direct bank transfers) where none of those safeguards exist:
 
-    Start([Client Sign Up / Google SSO]):::startEnd --> PostJob[Create Project: Title, Scope, Budget in USD]:::process
-    PostJob --> ReviewBids[Receive & Compare Freelancer Proposals]:::process
-    ReviewBids --> Award[Award Contract to Chosen Freelancer]:::process
-    
-    Award --> EscrowDeposit[Deposit Milestone Funds into Escrow]:::escrow
-    EscrowDeposit --> Secure[Funds Locked Securely in Razorpay Escrow]:::escrow
-    
-    Secure --> Collab[Live Chat & Progress Tracking via WebSockets]:::process
-    Collab --> ReceiveDeliverable[Receive AI Deliverable & WeasyPrint PDF]:::process
-    
-    ReceiveDeliverable --> Inspect{Inspect Work Quality & Deliverable}
-    Inspect -- Changes Needed --> RequestChanges[Request Revisions via Chat]:::process
-    RequestChanges --> Collab
-    Inspect -- Irreconcilable Dispute --> Dispute[Initiate Arbitration / Dispute]:::alert
-    
-    Inspect -- Approved --> ReleaseEscrow[Approve Milestone & Release Payment]:::escrow
-    ReleaseEscrow --> Receipt[Download Payment Receipt & Release Payout]:::escrow
-    Receipt --> Review[Submit Freelancer Rating & Dual-Blind Review]:::process
-    Review --> End([Contract Successfully Completed]):::startEnd
-```
+| Platform | Held Escrow & Milestones | Unresponsive-Freelancer Timeout | Built-in AI Milestone Worklog PDFs |
+| :--- | :---: | :--- | :---: |
+| **Upwork** | Yes | Client refund request → **7 days** to respond, else refunded (14-day auto-release on submitted work) | No |
+| **Fiverr** | Yes (orders) | Resolution Center cancel → **48 hours** to respond, else auto-refunded (3-day auto-complete on delivery) | No |
+| **Freelancer.com** | Yes (MPS) | Dispute → **4 days** to respond, else closed in client's favor (contested → paid arbitration) | No |
+| **Informal Hiring** *(Razorpay #76)* | **No** | **No** | **No** |
+| **FreelanceFlow** *(Prototype)* | **Yes** (Razorpay + `ClientWallet`) | **Yes** (`due_date + grace_days` → `OVERDUE` → **Claim Escrow Refund**) | **Yes** (LangGraph + Qdrant + Azure PDF) |
+
+### Verified References & Proof
+- **Problem Origin:** Razorpay, *Fix My Itch* ([razorpay.com/m/fix-my-itch](https://razorpay.com/m/fix-my-itch/)) — *B2B Services* problem statement (`Severity 8`, `TAM 7`, `Whitespace 7.5`, `Frequency 7`, `Itch 76`), archived in [`docs/assets/razorpay-problem-statement.jpg`](docs/assets/razorpay-problem-statement.jpg).
+- **India (Govt. Policy Report):** NITI Aayog, *India's Booming Gig and Platform Economy* (2022) — **7.7M** gig workers in 2020–21, projected to reach **23.5M** by 2029–30.
+- **Global Scale:** World Bank, *Working Without Borders: The Promise and Peril of Online Gig Work* (2023) — **154M–435M** online gig workers globally (**4.4%–12.5%** of the global labor force).
+- **Disputes & Non-Payment:** International Labour Organization (ILO), *World Employment and Social Outlook 2021* — documents weak platform dispute/grievance channels and notes **~84%** of surveyed microtask platform workers had work rejected at least once, resulting in non-payment.
+
+### Why FreelanceFlow Stands Out (vs. Upwork / Fiverr / Freelancer)
+1. **AI-Grounded Milestone Proof (Not Raw Uploads):** Uses LangGraph + Groq/Gemini + Qdrant to read contract scope & completed milestones `1..(M-1)`, generate an editable milestone form, compile a PDF, and email the client before escrow release.
+2. **Per-Contract Vector Memory Cleanup:** Isolated Qdrant collection (`contract_{id}_fl_{fid}`) lowers token cost and prevents cross-client leakage — auto-deleted when the contract ends while PostgreSQL & Azure keep permanent history.
+3. **Direct Overdue Refund + India-First Razorpay Stack:** Targets informal INR/B2B hiring with Razorpay/RazorpayX, dual wallets (`ClientWallet` + freelancer `Wallet`), and 1-click **Claim Escrow Refund** on `OVERDUE` milestones (no long arbitration queue).
+
+### Where Reports & PDFs Are Generated
+
+| Document | Trigger & Code Path | Renderer & Storage |
+| :--- | :--- | :--- |
+| **Milestone AI Worklog PDF** | Freelancer clicks Approve & Submit (`POST /api/worklogs/ai/approve/` → Celery `compile_ai_draft_pdf_task` → `apps/worklogs/services/ai_service.py`) | WeasyPrint / FPDF2 fallback → Azure Blob (`reports/{contract_id}/...pdf`, 7-day SAS URL) |
+| **Client Progress Email** | Chained after PDF upload (`notify_client_new_report` → `templates/emails/client_weekly_report.html`) | SMTP HTML email containing PDF download button + dashboard link |
+| **Payment / Deposit / Withdrawal Receipt PDF** | `GET /api/payments/transactions/{id}/receipt/?type=...` → Celery `generate_receipt_pdf_task` → `apps/payments/services/services.py` | `xhtml2pdf` → Azure Blob (`receipts/{user_id}/receipt_*.pdf`) + WS `receipt_pdf_ready` |
+| **Final Delivery Proof PDF** | On payout completion (`generate_delivery_proof` → Celery `generate_proof_pdf_task` → `apps/worklogs/services/pdf_service.py`) | PDF → Azure Blob (`proofs/{contract_id}/delivery_proof.pdf`) + unique `report_id` |
+
+### Key Screens & Demo Flow (for PPT / Screenshots)
+
+| Slide / Flow | Role | Screen (`frontend/src/pages/...`) | What to Highlight |
+| :--- | :--- | :--- | :--- |
+| **1. Auth & OAuth** | Both | `auth/AuthPage.jsx`, `GoogleCallbackPage.jsx` | Email/password, OTP reset, Google SSO |
+| **2. Project & Search** | Client / Freelancer | `client/ClientProjectsPage.jsx`, `freelancer/FreelancerBrowsePage.jsx` | Post project with skills; ES8 search |
+| **3. Bidding & Proposals** | Freelancer / Client | `freelancer/FreelancerBidsPage.jsx`, `client/ClientProjectDetailPage.jsx` | Bid submission, compare & award contract |
+| **4. Milestones & Escrow** | Client | `client/ClientContractDetailPage.jsx`, `client/ClientWalletPage.jsx` | Fund escrow, **`OVERDUE`** badge, **Claim Escrow Refund** modal |
+| **5. 1-Click AI Worklog** | Freelancer | `freelancer/FreelancerWorkPage.jsx` | Generate editable draft from Qdrant memory, submit PDF |
+| **6. Deliverable Review** | Client | `client/ClientDeliverableReviewPage.jsx` | Inspect PDF, approve/release or request revision |
+| **7. Earnings & Chat** | Both | `freelancer/FreelancerEarningsPage.jsx`, `client/ClientMessagesPage.jsx`, `freelancer/FreelancerMessagesPage.jsx` | Wallet, RazorpayX withdrawal, live WS chat + read receipts |
+| **8. Mutual Reviews** | Client / Freelancer | `client/ClientReviewPage.jsx`, `freelancer/FreelancerContractDetailPage.jsx` | Post-contract two-way ratings |
 
 ---
 
-### 3. 🏗️ Platform Core Architecture & Data Engine
+## System Architecture
 
-```mermaid
-graph TB
-    subgraph Frontend ["Frontend Layer (React 18 + Vite)"]
-        UI["Tailwind CSS 3 + Lucide Icons"]
-        Router["AppRouter & Protected RBAC Routes"]
-        Layout["Dynamic Hover Sidebar (h-11) + NotificationBell"]
-        WSClient["WebSocket Client (Auto Reconnect & Read Receipts)"]
-    end
+FreelanceFlow is a **Django 4.2 modular monolith** (8 domain apps, 53 models) with **Gunicorn** (REST API), **Daphne** (WebSockets), **Celery + Redis** (background tasks), **PostgreSQL**, **Elasticsearch 8.14**, **Qdrant Cloud**, and **Azure Blob Storage**.
 
-    subgraph Gateway ["ASGI Application Server"]
-        Daphne["Daphne ASGI Server (Port 8000)"]
-        ChannelLayer["InMemoryChannelLayer (Zero Redis for Chat)"]
-    end
+![Modular Monolith System Architecture](docs/assets/hld-monolith-architecture.png)
 
-    subgraph BackendServices ["Backend Modular Monolith (Django 4.2)"]
-        UsersApp["apps/users: Google OAuth SSO, JWT & RBAC"]
-        ProjectsApp["apps/projects: Job Listings & Skills Taxonomy"]
-        BiddingApp["apps/bidding: Proposals & Contract State Machine"]
-        PaymentsApp["apps/payments: Razorpay Escrow & Idempotency"]
-        MessagingApp["apps/messaging: Real-Time Chat & Read Receipts"]
-        WorklogsApp["apps/worklogs: AI Deliverables & PDF Reports"]
-        NotifsApp["apps/notifications: Notification Hub & Preferences"]
-        SearchApp["apps/search: Elasticsearch 8 Hybrid Engine"]
-    end
-
-    subgraph AIEngine ["AI & Vector Grounding Engine"]
-        Qdrant[("Qdrant Vector Cloud\n(gemini-embedding-001 3072-dim)")]
-        GroqLLM["Groq LLaMA 3.3 70B (Primary LLM)"]
-        GeminiLLM["Google Gemini 2.0 Flash (Fallback LLM)"]
-        LangGraph["3-Node Stateful LangGraph Pipeline"]
-    end
-
-    subgraph DataStorage ["Data & Background Task Layer"]
-        PostgreSQL[("PostgreSQL\n(Composite B-Tree Indexes)")]
-        UpstashRedis[("Upstash Redis\n(Celery Task Queues Exclusively)")]
-        CeleryWorkers["Celery Workers & Beat Scheduler"]
-        AzureBlob[("Azure Blob Storage\n(Time-Limited SAS URLs)")]
-        Elasticsearch[("Elasticsearch 8.14\n(Dual Inverted Index)")]
-    end
-
-    Frontend -->|HTTP REST & JSON| Daphne
-    Frontend <-->|WebSocket ws://| Daphne
-    Daphne --> ChannelLayer
-    Daphne --> BackendServices
-
-    WorklogsApp --> LangGraph
-    LangGraph --> Qdrant
-    LangGraph --> GroqLLM
-    GroqLLM -.->|Failover| GeminiLLM
-
-    BackendServices --> PostgreSQL
-    BackendServices --> Elasticsearch
-    BackendServices -->|Queues Only| UpstashRedis
-    UpstashRedis --> CeleryWorkers
-    CeleryWorkers --> AzureBlob
-```
+For the **worker/queue diagram**, **scaling roadmap**, and full backend breakdown, see **[docs/HLD.md](docs/HLD.md)**.
 
 ---
 
-## 🛠️ Tech Stack & Engineering Standards
+## Tech Stack (Matches Live Code)
 
-| Layer | Technologies & Components |
-|---|---|
-| **Frontend** | React 18, Vite 6, Tailwind CSS, Lucide React, Axios, React Router v6 |
-| **Backend Framework** | Django 4.2 (Modular Monolith architecture with `selectors.py` & `services.py`) |
-| **Database** | PostgreSQL with composite cardinality-first B-Tree indexes and strict N+1 query elimination |
-| **Vector Memory** | Qdrant Vector Cloud with Google Gemini 3072-dimensional normalized embeddings (`gemini-embedding-001`) |
-| **LLM Inference** | Primary: **Groq LLaMA 3.3 70B** (`llama-3.3-70b-versatile`) · Fallback: **Google Gemini 2.0 Flash** (`gemini-flash-latest`) |
-| **AI Orchestration** | LangGraph 3-Node Stateful State Machine (`context_assembler` → `report_generator` → `pdf_builder`) |
-| **WebSockets** | Daphne ASGI + `InMemoryChannelLayer` (single process, zero worker involvement, zero Redis for chat) |
-| **Task Queue** | Celery 5.3 + Celery Beat (`DatabaseScheduler`) backed exclusively by Upstash Redis |
-| **Escrow & Payments** | Razorpay Milestone Escrow with HMAC-SHA256 signature verification & `PaymentEvent` idempotency |
-| **Storage & Documents** | Azure Blob Storage (7-day SAS signed URLs) + WeasyPrint HTML-to-PDF rendering |
-| **Search Engine** | Elasticsearch 8.14 with typo-tolerant fuzzy matching, field boosting, and autocomplete |
-| **Authentication** | SimpleJWT with token blacklisting, Google OAuth2 SSO (`mode=login|register`), and TOTP 2FA |
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React 18, Vite 6, Tailwind CSS, React Router v6, Axios (JWT rotation/refresh), WebSockets |
+| **Backend** | Django 4.2, Django REST Framework, SimpleJWT, Google OAuth, OTP password reset |
+| **Servers** | Caddy (TLS / reverse proxy), Gunicorn (`:8000` REST), Daphne (`:8001` WebSockets) |
+| **Database & Search** | PostgreSQL (Supabase in prod / SQLite in tests), Elasticsearch 8.14 |
+| **Async & Realtime** | Celery + Celery Beat + Flower (`:5555`) on Redis (3 queues: `freelanceflow`, `freelanceflow_high_priority`, `freelanceflow_low_priority`); Redis Channel Layer in prod (`InMemoryChannelLayer` locally) |
+| **AI & Vector Memory** | 2-node LangGraph (`context_assembler` → `report_generator`), Groq (`openai/gpt-oss-120b`), Gemini fallback (`gemini-2.0-flash`), Gemini embeddings (`gemini-embedding-001`, 3072-dim), Qdrant Cloud (deleted on contract end) |
+| **Payments & Files** | Razorpay / RazorpayX (INR operational currency, HMAC verification, 10% platform fee, `ClientWallet` + freelancer `Wallet`), Azure Blob Storage (7-day SAS URLs), WeasyPrint / FPDF2 / xhtml2pdf |
 
 ---
 
-## ✨ Key Platform Features
+## Quick Start
 
-### 🤖 1. Vector-Grounded AI Worklog Assistant
-- **Grounded Chat**: Ingests project scope, milestones, deliverables, and past reports into Qdrant Cloud.
-- **Natural Language Work Logging**: Freelancers describe daily progress in plain English; the AI validates completed items and drafts client-ready deliverables.
-- **Automated WeasyPrint PDF**: Generates branded, tamper-evident weekly progress PDFs with cryptographically verifiable report IDs.
-
-### 💰 2. Milestone Escrow & Protection
-- **Deposit before Work**: Clients deposit funds into escrow milestone-by-milestone.
-- **Release upon Approval**: Funds are safely held until the client inspects and approves submitted work.
-- **Freelancer Platform Wallet**: Upon milestone approval, funds (gross minus platform fee) are credited to the freelancer's wallet.
-- **Option B Payout Details**: Freelancers can securely link and update their bank details (IFSC, Account Number, Holder Name) securely via RazorpayX directly from Payout Settings or on-demand when initiating their first withdrawal.
-- **Universal USD Standard**: All financial values, budgets, invoices, and analytics formatted universally in USD (`$`).
-
-### 💬 3. Real-Time Chat & Read Receipts
-- **Bi-Directional Read Receipts**: Messages show single tick (`✓`) when sent and double blue tick (`✓✓`) when read by the recipient.
-- **Low-Latency ASGI**: Directly routed within Daphne via `InMemoryChannelLayer` without Redis Pub/Sub overhead.
-
-### 🎨 4. Zero-Layout-Shift Modern UI
-- **Hover Auto-Expanding Sidebar**: Sidebars smoothly expand to full width (`w-64`) on cursor hover and collapse to `w-20` on mouse exit, keeping fixed `h-11` element heights and `space-y-2` spacing with zero vertical jumping.
-- **Top Header Notification Hub**: Persistent bell icon with live unread badge, hover pop-down, and 180ms debounce for flicker-free inspection.
-
----
-
-## ⚡ Quick Start with `Makefile`
-
+### Using `Makefile`
 ```bash
-# Start Django ASGI/WSGI Backend (Port 8000)
-make backend
-
-# Start Vite Frontend Dev Server (Port 3000)
-make frontend-dev
-
-# Start Celery Worker (Pre-configured queues)
-make worker
-
-# Run test suite
-make test
-
-# View all available management commands
-make help
+make backend       # Start Django backend
+make frontend-dev  # Start React Vite dev server
+make worker        # Start Celery worker
+make test          # Run backend tests
+make help          # List all commands
 ```
 
----
-
-## 🚀 Manual Development Setup
-
-### 1. Prerequisites
-- Python 3.11+
-- Node.js 18+
-- Docker & Docker Compose
-
-### 2. Environment Configuration
-Create a `.env` file in the project root:
-```env
-# Django
-DJANGO_SECRET_KEY=your-secret-key-here
-DJANGO_SETTINGS_MODULE=config.settings.local
-DEBUG=True
-
-# Database
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/freelanceflow
-
-# Redis (Upstash for Celery queues only)
-REDIS_URL=redis://localhost:6379/0
-
-# AI Credentials
-GROQ_API_KEY=gsk_...
-GEMINI_API_KEY=AIzaSy...
-GEMINI_EMBEDDING_MODEL=gemini-embedding-001
-
-# Qdrant Vector Cloud
-QDRANT_URL=https://your-cluster.qdrant.io
-QDRANT_API_KEY=eyJ...
-
-# Payments (Razorpay)
-RAZORPAY_KEY_ID=rzp_test_...
-RAZORPAY_KEY_SECRET=...
-```
-
-### 3. Backend Setup
+### Manual Setup
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-
-pip install -r requirements/base.txt
-
+# 1. Backend
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements/development.txt
 python manage.py migrate
 python manage.py runserver
+
+# 2. Celery Worker (separate terminal)
+celery -A config worker -l info -Q freelanceflow,freelanceflow_high_priority,freelanceflow_low_priority
+
+# 3. Frontend (separate terminal)
+cd frontend && npm install && npm run dev
 ```
 
-### 4. Celery Worker (Separate Terminal)
-```bash
-celery -A config worker -l info -Q freelanceflow_default,freelanceflow_high_priority,freelanceflow_low_priority
-```
-
-### 5. Frontend Setup
-```bash
-cd frontend
-npm install
-npm run dev
-```
+*(Copy your required keys — `DATABASE_URL`, `REDIS_URL`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, `AZURE_STORAGE_CONNECTION_STRING`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` — into `.env`. Never commit `.env`.)*
 
 ---
 
----
-
-## ⚡ Performance Benchmarking (Locust Suite)
-
-FreelanceFlow includes an automated, modular **Locust Performance Benchmark Suite** that measures API throughput, p50/p95/p99 latencies, real-time WebSocket round-trips, Celery task dispatch times, Upstash Redis cache latency, and server-side SQL overhead (with automated N+1 detection).
-
-### 🚀 Terminal Shortcut (One-Command Headless Benchmark)
-To run the automated performance benchmark suite directly in your terminal:
+## Performance Benchmarks
 
 ```bash
-# Shortcut 1: Run complete headless benchmark suite with default parameters
 ./benchmarks/run_benchmarks.sh
-
-# Shortcut 2: Using Makefile target
-make benchmark-headless
-
-# Custom load profile: ./benchmarks/run_benchmarks.sh <users> <spawn_rate> <duration> <host>
-./benchmarks/run_benchmarks.sh 15 3 20s http://127.0.0.1:8000
+# or: make benchmark-headless
+# or interactive Locust UI: make benchmark-web
 ```
-
-### 🌐 Interactive Web UI Mode
-To launch the interactive Locust dashboard with real-time graphs at `http://localhost:8089`:
-```bash
-make benchmark-web
-# Or directly via Locust CLI:
-locust -f benchmarks/locustfile.py --host=http://127.0.0.1:8000
-```
-
-> 📄 **Benchmark Report**: The benchmark automatically generates an executive scorecard and saves it to [BENCHMARK_REPORT.md](./BENCHMARK_REPORT.md).
 
 ---
 
-## 📚 Comprehensive Documentation
+## Documentation Index
 
-| Document | Description |
-|---|---|
-| **[docs/HLD.md](./docs/HLD.md)** | High-Level Architecture, Domain Boundaries, and System Topology |
-| **[docs/FLOW.md](./docs/FLOW.md)** | Full Execution Flows, API Call Graphs, WebSocket & Signal Traces |
-| **[docs/DECISIONS.md](./docs/DECISIONS.md)** | 20 Architectural Decision Records (ADRs) explaining technical choices & tradeoffs |
-| **[docs/API.md](./docs/API.md)** | Complete REST API Reference with schema payloads and status codes |
-| **[BENCHMARK_REPORT.md](./BENCHMARK_REPORT.md)** | Executive Performance Scorecard, Latency Breakdown, and SQL Query Telemetry |
-| **[docs/folderstructure.md](./docs/folderstructure.md)** | Codebase file hierarchy and component index |
-
+| File | What's Inside |
+| :--- | :--- |
+| **[docs/HLD.md](docs/HLD.md)** | Backend-aligned High-Level Design with visual architecture, worker, and scaling diagrams |
+| **[docs/API.md](docs/API.md)** | REST & WebSocket endpoint reference |
+| **[docs/DECISIONS.md](docs/DECISIONS.md)** | Architectural Decision Records (ADRs) |
+| **[docs/superpowers/plans/2026-12-20-overdue-milestone-ghosting-refund.md](docs/superpowers/plans/2026-12-20-overdue-milestone-ghosting-refund.md)** | `[PLANNED]` Overdue Milestone "Report Ghosting & Refund" TDD plan |
+| **[docs/interview.md](docs/interview.md)** | Backend review & interview prep notes |
