@@ -12,6 +12,7 @@ import { paymentsAPI } from '../../api/payments'
 import { deliverableAPI } from '../../api/worklogs'
 import api from '../../api/axiosConfig'
 import { useNotifications } from '../../context/NotificationContext'
+import { useAuth } from '../../context/AuthContext'
 import { useToast, useConfirm } from '../../context/ModalToastContext'
 import { formatCurrency } from '../../utils/formatCurrency'
 import { formatDate } from '../../utils/formatDate'
@@ -21,6 +22,7 @@ import { DetailPageSkeleton } from '../../components/common/Skeleton'
 export default function ClientContractDetailPage() {
   const { contractId } = useParams()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const toast = useToast()
   const confirm = useConfirm()
 
@@ -427,8 +429,8 @@ export default function ClientContractDetailPage() {
             }
           },
           prefill: {
-            name: user?.get_full_name || user?.email,
-            email: user?.email,
+            name: user?.full_name || user?.email || '',
+            email: user?.email || '',
           },
           theme: { color: '#4F46E5' },
           modal: {
@@ -1009,16 +1011,23 @@ support@freelanceflow.com
                         {isPaid && (
                           <button
                             onClick={() => {
-                              paymentsAPI.getPaymentReceipt(m.id).then(res => {
-                                const url = res.data?.receipt_url || res.data?.pdf_url
-                                if (url && setPdfReadyUrl) {
-                                  setPdfReadyUrl({ url, title: 'Payment Receipt Ready', body: 'Your milestone receipt is ready.' })
-                                } else if (url) {
-                                  window.open(url, '_blank')
-                                }
-                              }).catch(() => {
-                                toast.info('Generating receipt, please check notifications shortly.')
-                              })
+                              const txPaymentId = m.payment_record_id || m.payment_id
+                              if (txPaymentId) {
+                                paymentsAPI.generateReceipt(txPaymentId, 'payment').then(res => {
+                                  const url = res.data?.receipt_url || res.data?.pdf_url
+                                  if (url && setPdfReadyUrl) {
+                                    setPdfReadyUrl({ url, title: 'Payment Receipt Ready', body: 'Your milestone receipt is ready.' })
+                                  } else if (url) {
+                                    window.open(url, '_blank', 'noopener,noreferrer')
+                                  } else {
+                                    toast.info(res.data?.message || 'Generating receipt, please check notifications shortly.')
+                                  }
+                                }).catch(() => {
+                                  handleDownloadReceipt(m)
+                                })
+                              } else {
+                                handleDownloadReceipt(m)
+                              }
                             }}
                             className="px-3 py-1.5 text-gray-600 hover:text-indigo-600 hover:bg-indigo-50 border border-gray-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ml-auto"
                           >
@@ -1608,7 +1617,7 @@ support@freelanceflow.com
                 Rate Your Experience
               </h3>
               <p className="text-xs text-gray-500 leading-relaxed max-w-sm mx-auto">
-                All milestones for <strong className="text-gray-800">{contract?.bid?.project?.title || 'this project'}</strong> have been released. Please rate the freelancer <strong className="text-gray-800">{contract?.bid?.freelancer?.get_full_name || contract?.bid?.freelancer?.email || 'Freelancer'}</strong>.
+                All milestones for <strong className="text-gray-800">{contract?.bid?.project?.title || contract?.project?.title || 'this project'}</strong> have been released. Please rate the freelancer <strong className="text-gray-800">{contract?.bid?.freelancer?.full_name || contract?.freelancer?.full_name || contract?.bid?.freelancer?.email || 'Freelancer'}</strong>.
               </p>
             </div>
 
