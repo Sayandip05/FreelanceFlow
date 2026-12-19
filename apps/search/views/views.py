@@ -169,7 +169,7 @@ class SearchView(APIView):
                     "title": p.title,
                     "description": p.description,
                     "status": p.status,
-                    "budget": float(p.budget_max or p.budget_min or 0),
+                    "budget": float(p.budget or 0),
                     "client_id": p.client_id,
                     "created_at": p.created_at.isoformat() if p.created_at else None,
                 }
@@ -402,7 +402,11 @@ class AutocompleteView(APIView):
         try:
             from apps.search.services import get_autocomplete_suggestions
             suggestions = get_autocomplete_suggestions(query)
-            return Response({"suggestions": suggestions})
+            data = [
+                {"term": s.term, "category": s.category, "popularity": s.popularity}
+                for s in suggestions
+            ]
+            return Response({"suggestions": data})
         except Exception:
             # ES unavailable in local dev — return empty suggestions
             return Response({"suggestions": []})

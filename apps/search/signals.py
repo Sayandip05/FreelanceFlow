@@ -29,23 +29,37 @@ def _es_update(model_name: str, app_label: str, instance_id: int, label: str) ->
     """Best-effort ES index update via Celery."""
     if not _es_enabled():
         return
-    transaction.on_commit(lambda: update_es_document_task.delay(
-        model_name=model_name,
-        app_label=app_label,
-        instance_id=instance_id,
-        label=label
-    ))
+
+    def _enqueue():
+        try:
+            update_es_document_task.delay(
+                model_name=model_name,
+                app_label=app_label,
+                instance_id=instance_id,
+                label=label
+            )
+        except Exception as e:
+            logger.warning("Failed to enqueue ES update task for %s (id=%s): %s", label, instance_id, e)
+
+    transaction.on_commit(_enqueue)
 
 
 def _es_delete(model_name: str, instance_id: int, label: str) -> None:
     """Best-effort ES index delete via Celery."""
     if not _es_enabled():
         return
-    transaction.on_commit(lambda: delete_es_document_task.delay(
-        model_name=model_name,
-        instance_id=instance_id,
-        label=label
-    ))
+
+    def _enqueue():
+        try:
+            delete_es_document_task.delay(
+                model_name=model_name,
+                instance_id=instance_id,
+                label=label
+            )
+        except Exception as e:
+            logger.warning("Failed to enqueue ES delete task for %s (id=%s): %s", label, instance_id, e)
+
+    transaction.on_commit(_enqueue)
 
 
 # ── Project signals ───────────────────────────────────────────────────────────
