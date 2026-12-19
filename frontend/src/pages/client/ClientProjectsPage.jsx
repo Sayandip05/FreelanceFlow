@@ -28,7 +28,7 @@ const CreateProjectModal = ({ onClose, onCreated }) => {
         description: form.description,
         budget: parseFloat(form.budget),
         approx_duration: form.approx_duration,
-        required_skills: form.skills.split(',').map(s => s.trim()).filter(Boolean),
+        skill_names: form.skills.split(',').map(s => s.trim()).filter(Boolean),
       })
       onCreated(res.data)
     } catch (err) {
