@@ -132,3 +132,37 @@ class DeleteNotificationTest(TestCase):
         result = delete_notification(self.notification.id, self.other_user)
         self.assertFalse(result)
         self.assertTrue(Notification.objects.filter(id=self.notification.id).exists())
+
+
+class NotifyClientReportAvailableTest(TestCase):
+
+    def setUp(self):
+        self.client_user = make_client(email="cl@report.notif.test")
+
+    def test_action_url_max_length_is_1000(self):
+        field = Notification._meta.get_field("action_url")
+        self.assertEqual(field.max_length, 1000)
+
+    def test_clamps_long_action_url_to_1000(self):
+        from apps.notifications.services import notify_client_report_available
+        long_url = "https://ff.blob.core.windows.net/media/reports/1/report.pdf?" + ("a" * 1200)
+        notif = notify_client_report_available(
+            client=self.client_user,
+            project_title="Test Project",
+            report_id=42,
+            pdf_url=long_url,
+            contract_id=7,
+        )
+        self.assertEqual(len(notif.action_url), 1000)
+        self.assertEqual(notif.data["pdf_url"], long_url)
+
+    def test_handles_empty_pdf_url_and_contract_id(self):
+        from apps.notifications.services import notify_client_report_available
+        notif = notify_client_report_available(
+            client=self.client_user,
+            project_title="Test Project",
+            report_id=43,
+            pdf_url=None,
+            contract_id=None,
+        )
+        self.assertEqual(notif.action_url, "")

@@ -171,6 +171,9 @@ def notify_client_report_available(client, project_title: str, report_id: int, p
     if contract_id:
         data["contract_id"] = contract_id
 
+    raw_action_url = pdf_url or (f"/client/contracts/{contract_id}" if contract_id else "")
+    action_url = (raw_action_url or "")[:1000]
+
     return create_notification(
         recipient=client,
         title=f"📄 New progress report ready for '{project_title}'",
@@ -179,6 +182,6 @@ def notify_client_report_available(client, project_title: str, report_id: int, p
             f"You can download the PDF from your dashboard."
         ),
         notification_type=Notification.Type.CLIENT_REPORT_READY,
-        action_url=pdf_url or (f"/client/contracts/{contract_id}" if contract_id else ""),
+        action_url=action_url,
         data=data,
     )

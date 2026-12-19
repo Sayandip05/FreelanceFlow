@@ -13,6 +13,8 @@ class Notification(models.Model):
         REPORT_UPCOMING = "REPORT_UPCOMING", "Report Due Soon"
         CLIENT_REPORT_READY = "CLIENT_REPORT_READY", "Client: New Report Available"
         PAYMENT_RELEASED = "PAYMENT_RELEASED", "Payment Released"
+        MILESTONE_OVERDUE = "MILESTONE_OVERDUE", "Milestone Overdue"
+        ESCROW_REFUNDED = "ESCROW_REFUNDED", "Escrow Refunded"
         PROOF_READY = "PROOF_READY", "Proof Ready"
         MESSAGE_RECEIVED = "MESSAGE_RECEIVED", "Message Received"
     
@@ -25,7 +27,7 @@ class Notification(models.Model):
     body = models.TextField()
     type = models.CharField(max_length=50, choices=Type.choices)
     is_read = models.BooleanField(default=False)
-    action_url = models.URLField(blank=True, max_length=500)
+    action_url = models.URLField(blank=True, max_length=1000)
     data = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     
