@@ -310,9 +310,20 @@ CELERY_RESULT_EXPIRES = 3600  # 1 hour in seconds
 CELERY_TASK_EXPIRES = 7200  # 2 hours — applies to all tasks unless overridden
 
 # Beat schedule (for periodic tasks)
+from celery.schedules import crontab
+
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 
-CELERY_BEAT_SCHEDULE = {}
+CELERY_BEAT_SCHEDULE = {
+    "flag-overdue-milestones-daily": {
+        "task": "apps.payments.tasks.flag_overdue_milestones_task",
+        "schedule": crontab(hour=1, minute=0),
+    },
+}
+
+# Number of grace days past PaymentMilestone.due_date before a funded,
+# unsubmitted milestone transitions to OVERDUE and unlocks client escrow refund.
+MILESTONE_OVERDUE_GRACE_DAYS = env.int("MILESTONE_OVERDUE_GRACE_DAYS", default=3)
 
 # Razorpay
 RAZORPAY_KEY_ID = env("RAZORPAY_KEY_ID")
@@ -366,6 +377,8 @@ ELASTICSEARCH_DSL = {
         "timeout": 20,
     },
 }
+# Indexing is handled asynchronously by apps/search/signals.py Celery tasks.
+ELASTICSEARCH_DSL_SIGNAL_PROCESSOR = "django_elasticsearch_dsl.signals.BaseSignalProcessor"
 
 # Email
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"

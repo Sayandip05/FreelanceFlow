@@ -1,5 +1,4 @@
 import os
-import signal
 import logging
 from celery import Celery
 from celery.signals import worker_shutdown, worker_shutting_down
@@ -64,6 +63,10 @@ app.conf.update(
             'routing_key': 'freelanceflow.low',
         },
         'apps.worklogs.tasks.notify_client_new_report': {
+            'queue': 'freelanceflow_low_priority',
+            'routing_key': 'freelanceflow.low',
+        },
+        'apps.payments.tasks.flag_overdue_milestones_task': {
             'queue': 'freelanceflow_low_priority',
             'routing_key': 'freelanceflow.low',
         },
@@ -176,16 +179,3 @@ def worker_shutdown_handler(sender, **kwargs):
     Final cleanup operations.
     """
     logger.info("Celery worker shutdown complete")
-
-
-def handle_sigterm(signum, frame):
-    """
-    Handle SIGTERM signal for graceful shutdown.
-    """
-    logger.info("Received SIGTERM, initiating graceful Celery worker shutdown...")
-    # Celery will handle the actual shutdown
-    raise SystemExit(0)
-
-
-# Register SIGTERM handler
-signal.signal(signal.SIGTERM, handle_sigterm)

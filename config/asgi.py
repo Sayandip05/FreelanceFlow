@@ -1,5 +1,4 @@
 import os
-import signal
 import logging
 from django.core.asgi import get_asgi_application
 from channels.routing import ProtocolTypeRouter, URLRouter
@@ -38,19 +37,11 @@ application = ProtocolTypeRouter({
 async def cleanup_on_shutdown():
     """
     Cleanup function called during graceful shutdown.
-    Closes WebSocket connections and cleans up resources.
+    Closes database and cache connections cleanly.
     """
     logger.info("ASGI application shutting down, cleaning up resources...")
     
     try:
-        # Close channel layer connections
-        from channels.layers import get_channel_layer
-        channel_layer = get_channel_layer()
-        
-        if channel_layer and hasattr(channel_layer, 'flush'):
-            await channel_layer.flush()
-            logger.info("Flushed channel layer")
-        
         # Close database connections
         from django.db import connections
         for conn in connections.all():
@@ -65,28 +56,4 @@ async def cleanup_on_shutdown():
         
     except Exception as e:
         logger.error(f"Error during ASGI cleanup: {e}", exc_info=True)
-
-
-def handle_sigterm(signum, frame):
-    """Handle SIGTERM for graceful shutdown."""
-    logger.info("Received SIGTERM, initiating graceful ASGI shutdown...")
-    import asyncio
-    try:
-        loop = asyncio.get_event_loop()
-        loop.create_task(cleanup_on_shutdown())
-    except Exception as e:
-        logger.error(f"Error scheduling cleanup: {e}")
-    finally:
-        raise SystemExit(0)
-
-
-# Register signal handlers safely in main thread only
-try:
-    import threading
-    if threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGTERM, handle_sigterm)
-        signal.signal(signal.SIGINT, handle_sigterm)
-except (ValueError, AttributeError):
-    pass
- 
 

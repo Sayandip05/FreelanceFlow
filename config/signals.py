@@ -3,7 +3,6 @@ Signal handlers for graceful shutdown.
 Handles SIGTERM and SIGINT to ensure clean application shutdown.
 """
 import signal
-import sys
 import logging
 from typing import Any
 
@@ -45,15 +44,10 @@ class GracefulShutdown:
             # Close Elasticsearch connections
             self._close_elasticsearch_connections()
             
-            # Flush any pending logs
-            logging.shutdown()
-            
             logger.info("Graceful shutdown completed successfully")
             
         except Exception as e:
             logger.error(f"Error during graceful shutdown: {e}", exc_info=True)
-        finally:
-            sys.exit(0)
     
     def _close_database_connections(self) -> None:
         """Close all database connections."""
