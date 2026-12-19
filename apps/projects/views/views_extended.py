@@ -24,45 +24,35 @@ class ProjectBookmarkViewSet(viewsets.ViewSet):
     """
     permission_classes = [IsAuthenticated]
     
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post', 'delete'])
     def bookmark(self, request, pk=None):
-        """Bookmark a project"""
+        """Bookmark or remove bookmark from a project"""
         from apps.projects.models import Project
         try:
             project = Project.objects.get(id=pk)
-            bookmark = bookmark_project(request.user, project)
-            
-            return Response({
-                'message': 'Project bookmarked successfully',
-                'bookmark': ProjectBookmarkSerializer(bookmark).data
-            }, status=status.HTTP_201_CREATED)
         except Project.DoesNotExist:
             return Response(
                 {'error': 'Project not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
-        except Exception as e:
-            return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-    
-    @action(detail=True, methods=['delete'])
-    def bookmark(self, request, pk=None):
-        """Remove bookmark from a project"""
-        from apps.projects.models import Project
-        try:
-            project = Project.objects.get(id=pk)
-            remove_bookmark(request.user, project)
-            
-            return Response({
-                'message': 'Bookmark removed successfully'
-            }, status=status.HTTP_200_OK)
-        except Project.DoesNotExist:
-            return Response(
-                {'error': 'Project not found'},
-                status=status.HTTP_404_NOT_FOUND
-            )
+
+        if request.method == 'POST':
+            try:
+                bookmark = bookmark_project(request.user, project)
+                return Response({
+                    'message': 'Project bookmarked successfully',
+                    'bookmark': ProjectBookmarkSerializer(bookmark).data
+                }, status=status.HTTP_201_CREATED)
+            except Exception as e:
+                return Response(
+                    {'error': str(e)},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        remove_bookmark(request.user, project)
+        return Response({
+            'message': 'Bookmark removed successfully'
+        }, status=status.HTTP_200_OK)
     
     @action(detail=False, methods=['get'], url_path='my-bookmarks')
     def my_bookmarks(self, request):
