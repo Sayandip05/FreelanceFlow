@@ -50,6 +50,8 @@ const ClientDeliverableReviewPage = () => {
     }
   }
 
+  const getContractId = (d) => (typeof d?.contract === 'object' ? d.contract?.id : d?.contract)
+
   const handleApprove = async () => {
     if (!feedback.trim()) {
       const ok = await confirm({
@@ -65,7 +67,7 @@ const ClientDeliverableReviewPage = () => {
     try {
       await deliverableAPI.approveDeliverable(deliverableId, feedback)
       toast.success('Deliverable approved! Payment release is now enabled.')
-      navigate(`/client/contracts/${deliverable.contract}`)
+      navigate(`/client/contracts/${getContractId(deliverable)}`)
     } catch (error) {
       console.error('Error approving deliverable:', error)
       toast.error('Failed to approve deliverable')
@@ -82,9 +84,9 @@ const ClientDeliverableReviewPage = () => {
 
     setActionLoading(true)
     try {
-      await deliverableAPI.rejectDeliverable(deliverableId, feedback, 'request_revision')
+      await deliverableAPI.rejectDeliverable(deliverableId, feedback, true)
       toast.success('Revision requested. The freelancer will be notified.')
-      navigate(`/client/contracts/${deliverable.contract}`)
+      navigate(`/client/contracts/${getContractId(deliverable)}`)
     } catch (error) {
       console.error('Error requesting revision:', error)
       toast.error('Failed to request revision')
@@ -109,9 +111,9 @@ const ClientDeliverableReviewPage = () => {
 
     setActionLoading(true)
     try {
-      await deliverableAPI.rejectDeliverable(deliverableId, feedback, 'reject')
+      await deliverableAPI.rejectDeliverable(deliverableId, feedback, false)
       toast.success('Deliverable rejected.')
-      navigate(`/client/contracts/${deliverable.contract}`)
+      navigate(`/client/contracts/${getContractId(deliverable)}`)
     } catch (error) {
       console.error('Error rejecting deliverable:', error)
       toast.error('Failed to reject deliverable')
@@ -146,7 +148,7 @@ const ClientDeliverableReviewPage = () => {
       <div className="bg-white border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 py-6">
           <button
-            onClick={() => navigate(`/client/contracts/${deliverable.contract}`)}
+            onClick={() => navigate(`/client/contracts/${getContractId(deliverable)}`)}
             className="text-sm text-indigo-600 hover:text-indigo-800 mb-2"
           >
             ← Back to Contract
@@ -157,7 +159,7 @@ const ClientDeliverableReviewPage = () => {
                 Review Deliverable
               </h1>
               <p className="text-gray-600 mt-1">
-                {contract?.bid.project.title}
+                {contract?.bid?.project?.title || contract?.project?.title || ''}
               </p>
             </div>
             <div>
@@ -174,7 +176,7 @@ const ClientDeliverableReviewPage = () => {
                     : 'bg-gray-100 text-gray-800'
                 }`}
               >
-                {deliverable.status.replace('_', ' ')}
+                {deliverable.status?.replace('_', ' ')}
               </span>
             </div>
           </div>
@@ -195,7 +197,7 @@ const ClientDeliverableReviewPage = () => {
                 <div className="flex items-center gap-2 text-gray-600">
                   <UserIcon className="w-5 h-5" />
                   <span className="text-sm">
-                    {deliverable.freelancer.first_name} {deliverable.freelancer.last_name}
+                    {deliverable.freelancer?.first_name} {deliverable.freelancer?.last_name}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 text-gray-600">
@@ -385,7 +387,7 @@ const ClientDeliverableReviewPage = () => {
                 
                 {deliverable.status === 'APPROVED' && (
                   <button
-                    onClick={() => navigate(`/client/contracts/${deliverable.contract}`)}
+                    onClick={() => navigate(`/client/contracts/${getContractId(deliverable)}`)}
                     className="w-full mt-4 bg-indigo-600 text-white py-2 rounded-lg hover:bg-indigo-700 transition-colors"
                   >
                     Go to Contract
