@@ -113,7 +113,14 @@ export default function OtpVerificationModal({
     } catch (err) {
       setStatus('error')
       const data = err.response?.data
-      const msg = data?.detail || data?.error || (typeof data === 'string' ? data : 'Invalid OTP code. Please check and try again.')
+      const firstFieldErr =
+        (Array.isArray(data?.otp) ? data.otp[0] : data?.otp) ||
+        (Array.isArray(data?.email) ? data.email[0] : data?.email) ||
+        (Array.isArray(data?.detail) ? data.detail[0] : data?.detail)
+      const msg =
+        firstFieldErr ||
+        data?.error ||
+        (typeof data === 'string' ? data : 'Invalid OTP code. Please check and try again.')
       setError(msg)
     } finally {
       setLoading(false)
@@ -142,7 +149,15 @@ export default function OtpVerificationModal({
       if (onSuccess) onSuccess(resp.data)
     } catch (err) {
       const data = err.response?.data
-      const msg = data?.detail || data?.error || (typeof data === 'string' ? data : 'Failed to update password. Please try again.')
+      const firstFieldErr =
+        (Array.isArray(data?.new_password) ? data.new_password[0] : data?.new_password) ||
+        (Array.isArray(data?.otp) ? data.otp[0] : data?.otp) ||
+        (Array.isArray(data?.email) ? data.email[0] : data?.email) ||
+        (Array.isArray(data?.detail) ? data.detail[0] : data?.detail)
+      const msg =
+        firstFieldErr ||
+        data?.error ||
+        (typeof data === 'string' ? data : 'Failed to update password. Please try again.')
       setError(msg)
     } finally {
       setLoading(false)
