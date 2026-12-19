@@ -15,7 +15,7 @@ export default function AuthPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const { login } = useAuth()
+  const { login, fetchUser } = useAuth()
 
   // Determine initial tab from route or query params
   const defaultTab = (location.pathname === '/register' || searchParams.get('error') === 'please_signup_first') ? 'register' : 'login'
@@ -42,6 +42,7 @@ export default function AuthPage() {
   const [forgotModalOpen, setForgotModalOpen] = useState(false)
   const [forgotEmail, setForgotEmail] = useState('')
   const [forgotLoading, setForgotLoading] = useState(false)
+  const [forgotError, setForgotError] = useState('')
   const [forgotNotice, setForgotNotice] = useState('')
 
   // Login Form State
@@ -179,7 +180,7 @@ export default function AuthPage() {
     e.preventDefault()
     if (!forgotEmail) return
     setForgotLoading(true)
-    setError('')
+    setForgotError('')
     try {
       const resp = await authAPI.initiatePasswordResetOtp(forgotEmail)
       setForgotModalOpen(false)
@@ -189,7 +190,14 @@ export default function AuthPage() {
       setOtpModalOpen(true)
     } catch (err) {
       const data = err.response?.data
-      setError(data?.email || data?.detail || data?.error || 'Failed to send password reset code. Please check the email.')
+      const emailErr = Array.isArray(data?.email) ? data.email[0] : data?.email
+      const detailErr = Array.isArray(data?.detail) ? data.detail[0] : data?.detail
+      setForgotError(
+        emailErr ||
+          detailErr ||
+          data?.error ||
+          'Failed to send password reset code. Please check the email.'
+      )
     } finally {
       setForgotLoading(false)
     }
@@ -398,6 +406,7 @@ export default function AuthPage() {
                   onClick={() => {
                     setForgotModalOpen(true)
                     setForgotEmail(loginForm.email)
+                    setForgotError('')
                     setError('')
                   }}
                   className="text-xs text-blue-600 hover:text-blue-700 font-semibold"
@@ -567,6 +576,12 @@ export default function AuthPage() {
               <X className="w-5 h-5" />
             </button>
             <h2 className="text-xl font-bold text-gray-900 mb-5">Forgot Password</h2>
+            {forgotError && (
+              <div className="mb-4 flex items-start gap-2.5 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-red-700">
+                <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                <p className="leading-snug">{forgotError}</p>
+              </div>
+            )}
             <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
 
               <div>
@@ -576,7 +591,10 @@ export default function AuthPage() {
                 <input
                   type="email"
                   value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
+                  onChange={(e) => {
+                    setForgotEmail(e.target.value)
+                    if (forgotError) setForgotError('')
+                  }}
                   placeholder="name@company.com"
                   className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm shadow-2xs"
                   required
@@ -601,10 +619,11 @@ export default function AuthPage() {
         email={otpEmail}
         flow={otpFlow}
         initialCooldown={otpCooldown}
-        onSuccess={(data) => {
+        onSuccess={async (data) => {
           setOtpModalOpen(false)
           if (otpFlow === 'registration') {
-            const user = data.user
+            const hydratedUser = await fetchUser()
+            const user = hydratedUser || data.user
             navigate(user?.role === 'CLIENT' ? '/client/onboarding' : '/freelancer/onboarding')
           } else {
             setForgotNotice('Password reset successfully! Please sign in with your new password.')
