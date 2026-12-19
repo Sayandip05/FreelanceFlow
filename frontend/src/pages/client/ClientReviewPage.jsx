@@ -74,8 +74,9 @@ const ReviewModal = ({ contract, onClose, onSuccess }) => {
     }
   }
 
-  const freelancerName = contract.bid?.freelancer?.full_name || 'Freelancer'
+  const freelancerName = contract.bid?.freelancer?.full_name || contract.freelancer?.full_name || 'Freelancer'
   const freelancerAvatar = contract.bid?.freelancer?.avatar || contract.freelancer?.avatar
+  const projectTitle = contract.bid?.project?.title || contract.project?.title || 'Project'
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
@@ -95,7 +96,7 @@ const ReviewModal = ({ contract, onClose, onSuccess }) => {
           </div>
           <div>
             <h2 className="text-xl font-black text-gray-900">Review {freelancerName}</h2>
-            <p className="text-xs text-gray-500 mt-0.5">Contract: {contract.bid?.project?.title || 'Project'}</p>
+            <p className="text-xs text-gray-500 mt-0.5">Contract: {projectTitle}</p>
           </div>
         </div>
 
@@ -202,7 +203,7 @@ const ClientReviewPage = () => {
   const pending = deliverables.filter(d => d.status === 'SUBMITTED').length
   const approved = deliverables.filter(d => d.status === 'APPROVED').length
   const reviewableContracts = contracts.filter(c => !c.is_active && c.status === 'COMPLETED')
-  const reviewedIds = new Set(givenReviews.map(r => r.contract?.id))
+  const reviewedIds = new Set(givenReviews.map(r => r.contract?.id ?? r.contract).filter(Boolean))
   const awaitingReview = reviewableContracts.filter(c => !reviewedIds.has(c.id))
 
   const tabs = [
