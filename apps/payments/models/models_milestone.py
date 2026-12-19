@@ -11,10 +11,12 @@ class PaymentMilestone(models.Model):
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
         IN_PROGRESS = "IN_PROGRESS", "In Progress"
+        OVERDUE = "OVERDUE", "Overdue"
         SUBMITTED = "SUBMITTED", "Submitted for Review"
         APPROVED = "APPROVED", "Approved"
         PAID = "PAID", "Paid"
         REJECTED = "REJECTED", "Rejected"
+        REFUNDED = "REFUNDED", "Refunded"
     
     contract = models.ForeignKey(
         Contract,
@@ -52,6 +54,7 @@ class PaymentMilestone(models.Model):
     
     # Dates
     due_date = models.DateField(null=True, blank=True)
+    overdue_at = models.DateTimeField(null=True, blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
     approved_at = models.DateTimeField(null=True, blank=True)
     paid_at = models.DateTimeField(null=True, blank=True)
